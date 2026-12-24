@@ -8,6 +8,7 @@ import { MembershipPage } from '../features/membership/MembershipPage';
 import { CapitalDepositsPage } from '../features/capital/CapitalDepositsPage';
 import { LendingPage } from '../features/lending/LendingPage';
 import { CommercialDocumentsPage } from '../features/commercial/CommercialDocumentsPage';
+import { MigrationAndBackupsPage } from '../features/migration/MigrationAndBackupsPage';
 
 interface AuthStatus {
   initialized: boolean;
@@ -342,6 +343,9 @@ function AuthenticatedWorkspace() {
             <NavLink to="/commercial" className="rounded border border-[#E2E5E9] px-3 py-1.5 font-medium">
               Commercial &amp; PDFs
             </NavLink>
+            <NavLink to="/migration" className="rounded border border-[#E2E5E9] px-3 py-1.5 font-medium">
+              Migration &amp; Backups
+            </NavLink>
             <NavLink to="/audit" className="rounded border border-[#E2E5E9] px-3 py-1.5 font-medium">
               Audit Trail
             </NavLink>
@@ -363,6 +367,7 @@ function AuthenticatedWorkspace() {
           <Route path="/capital" element={<CapitalDepositsPage />} />
           <Route path="/lending" element={<LendingPage />} />
           <Route path="/commercial" element={<CommercialDocumentsPage />} />
+          <Route path="/migration" element={<MigrationAndBackupsPage />} />
           <Route path="/audit" element={<AuditTrailPage />} />
           <Route path="*" element={<OnboardingSetupPage />} />
         </Routes>

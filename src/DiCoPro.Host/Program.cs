@@ -2,8 +2,10 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using DiCoPro.BuildingBlocks;
 using DiCoPro.Host.Infrastructure;
+using DiCoPro.Host.Operations;
 using DiCoPro.Modules.AccountingGl;
 using DiCoPro.Modules.AuditPrivacy;
+using DiCoPro.Modules.AuditPrivacy.Contracts;
 using DiCoPro.Modules.CapitalDeposits;
 using DiCoPro.Modules.CommercialPatronage;
 using DiCoPro.Modules.Documents;
@@ -65,6 +67,9 @@ builder.Services.AddSingleton(sp =>
     return new NpgsqlDataSourceBuilder(opts.AppConnectionString).Build();
 });
 builder.Services.AddScoped<IUnitOfWork, PostgresUnitOfWork>();
+builder.Services.AddScoped<CutOffMigrationService>();
+builder.Services.AddSingleton<EncryptedBackupService>();
+builder.Services.AddHostedService<ScheduledBackupHostedService>();
 
 IModuleInstaller[] moduleInstallers =
 [
@@ -88,6 +93,18 @@ foreach (var installer in moduleInstallers.OrderBy(m => m.MigrationOrder))
 }
 
 var app = builder.Build();
+
+// CLI Restore-Drill entrypoint: `DiCoPro.Host --verify-backup <path>`
+var verifyIdx = Array.IndexOf(args, "--verify-backup");
+if (verifyIdx >= 0 && verifyIdx + 1 < args.Length)
+{
+    var backupFile = args[verifyIdx + 1];
+    var backupSvc = app.Services.GetRequiredService<EncryptedBackupService>();
+    var drill = await backupSvc.VerifyBackupRestoreDrillAsync(backupFile, null, CancellationToken.None);
+    Console.WriteLine(drill.Summary);
+    Environment.ExitCode = drill.Verified ? 0 : 1;
+    return;
+}
 
 var pgOptions = app.Services.GetRequiredService<PostgresConnectionOptions>();
 if (pgOptions.AutoMigrateOnStartup && !string.IsNullOrWhiteSpace(pgOptions.MigrationConnectionString))
@@ -176,8 +193,58 @@ foreach (var installer in moduleInstallers.OrderBy(m => m.MigrationOrder))
     installer.MapEndpoints(api);
 }
 
+var migrationGroup = api.MapGroup("/migration");
+
+migrationGroup.MapGet("/templates/{kind}", (string kind, IActorContext actorContext) =>
+{
+    actorContext.RequireAuthenticated();
+    var (fileName, csv) = CutOffMigrationService.GetTemplateCsv(kind);
+    return Results.File(System.Text.Encoding.UTF8.GetBytes(csv), "text/csv", fileName);
+});
+
+migrationGroup.MapPost("/validate", async (CutOffImportPayload payload, CutOffMigrationService svc, CancellationToken ct) =>
+    Results.Ok(await svc.ValidateAsync(payload, ct)));
+
+migrationGroup.MapPost("/pilot-import", async (CutOffImportPayload payload, CutOffMigrationService svc, CancellationToken ct) =>
+    Results.Created("/api/v1/migration/pilot-import", await svc.ExecutePilotImportAsync(payload, ct)));
+
+migrationGroup.MapPost("/pilot-signoff", async (PilotSignOffRequest req, CutOffMigrationService svc, CancellationToken ct) =>
+    Results.Ok(await svc.SignOffPilotAsync(req.Notes, ct)));
+
+migrationGroup.MapPost("/cutoff-import", async (CutOffImportPayload payload, CutOffMigrationService svc, CancellationToken ct) =>
+    Results.Created("/api/v1/migration/cutoff-import", await svc.ExecuteFullCutOffImportAsync(payload, ct)));
+
+migrationGroup.MapPost("/lock-opening-balances", async (LockOpeningBalancesRequest req, CutOffMigrationService svc, CancellationToken ct) =>
+{
+    var (office, parity) = await svc.LockOpeningBalancesAsync(req.BoardResolutionRef, req.Remarks ?? string.Empty, ct);
+    return Results.Ok(new { office, parity });
+});
+
+var opsBackupGroup = api.MapGroup("/ops/backups");
+
+opsBackupGroup.MapPost("/run", async (RunBackupRequest? req, IActorContext actorContext, EncryptedBackupService backupSvc, IAuditPrivacyService auditSvc, CancellationToken ct) =>
+{
+    actorContext.RequireRole(CooperativeRoles.BranchHead, CooperativeRoles.SystemAdmin);
+    var result = await backupSvc.CreateEncryptedBackupAsync(req?.OutputDirectory, req?.Passphrase, ct);
+    await auditSvc.RecordBackupRunAsync("MANUAL_AES256GCM", result.BackupFilePath, result.Sha256Hash, false, "COMPLETED", $"Size: {result.EncryptedSizeBytes} bytes", ct);
+    return Results.Created("/api/v1/ops/backups", result);
+});
+
+opsBackupGroup.MapPost("/verify", async (VerifyBackupRequest req, IActorContext actorContext, EncryptedBackupService backupSvc, IAuditPrivacyService auditSvc, CancellationToken ct) =>
+{
+    actorContext.RequireRole(CooperativeRoles.BranchHead, CooperativeRoles.SystemAdmin, CooperativeRoles.AuditOversight);
+    var drill = await backupSvc.VerifyBackupRestoreDrillAsync(req.BackupFilePath, req.Passphrase, ct);
+    await auditSvc.RecordBackupRunAsync("RESTORE_DRILL", drill.BackupFilePath, drill.Sha256Hash, drill.Verified, drill.Verified ? "VERIFIED" : "FAILED", drill.Summary, ct);
+    return Results.Ok(drill);
+});
+
 app.MapFallbackToFile("index.html");
 
 app.Run();
+
+public sealed record PilotSignOffRequest(string Notes);
+public sealed record LockOpeningBalancesRequest(string BoardResolutionRef, string? Remarks);
+public sealed record RunBackupRequest(string? OutputDirectory, string? Passphrase);
+public sealed record VerifyBackupRequest(string BackupFilePath, string? Passphrase);
 
 public partial class Program;
