@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { BrowserRouter, NavLink, Route, Routes } from 'react-router-dom';
 import { apiRequest } from '../shared/apiClient';
+import { PolicyDashboardPage } from '../features/policy/PolicyDashboardPage';
 
 interface AuthStatus {
   initialized: boolean;
@@ -318,6 +319,9 @@ function AuthenticatedWorkspace() {
             <NavLink to="/" className="rounded border border-[#E2E5E9] px-3 py-1.5 font-medium">
               Onboarding
             </NavLink>
+            <NavLink to="/policies" className="rounded border border-[#E2E5E9] px-3 py-1.5 font-medium">
+              Policies
+            </NavLink>
             <NavLink to="/audit" className="rounded border border-[#E2E5E9] px-3 py-1.5 font-medium">
               Audit Trail
             </NavLink>
@@ -333,6 +337,7 @@ function AuthenticatedWorkspace() {
       </header>
       <main className="mx-auto max-w-7xl p-4 sm:p-6">
         <Routes>
+          <Route path="/policies" element={<PolicyDashboardPage />} />
           <Route path="/audit" element={<AuditTrailPage />} />
           <Route path="*" element={<OnboardingSetupPage />} />
         </Routes>
