@@ -4,6 +4,7 @@ import { BrowserRouter, NavLink, Route, Routes } from 'react-router-dom';
 import { apiRequest } from '../shared/apiClient';
 import { PolicyDashboardPage } from '../features/policy/PolicyDashboardPage';
 import { AccountingTreasuryPage } from '../features/accounting/AccountingTreasuryPage';
+import { MembershipPage } from '../features/membership/MembershipPage';
 
 interface AuthStatus {
   initialized: boolean;
@@ -326,6 +327,9 @@ function AuthenticatedWorkspace() {
             <NavLink to="/accounting" className="rounded border border-[#E2E5E9] px-3 py-1.5 font-medium">
               Accounting &amp; Treasury
             </NavLink>
+            <NavLink to="/members" className="rounded border border-[#E2E5E9] px-3 py-1.5 font-medium">
+              Members
+            </NavLink>
             <NavLink to="/audit" className="rounded border border-[#E2E5E9] px-3 py-1.5 font-medium">
               Audit Trail
             </NavLink>
@@ -343,6 +347,7 @@ function AuthenticatedWorkspace() {
         <Routes>
           <Route path="/policies" element={<PolicyDashboardPage />} />
           <Route path="/accounting" element={<AccountingTreasuryPage />} />
+          <Route path="/members" element={<MembershipPage />} />
           <Route path="/audit" element={<AuditTrailPage />} />
           <Route path="*" element={<OnboardingSetupPage />} />
         </Routes>

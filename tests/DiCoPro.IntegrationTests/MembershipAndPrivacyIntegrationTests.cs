@@ -1,0 +1,130 @@
+using System.Net;
+using System.Net.Http.Json;
+using DiCoPro.BuildingBlocks;
+using DiCoPro.IntegrationTests.Infrastructure;
+using DiCoPro.Modules.AuditPrivacy.Contracts;
+using DiCoPro.Modules.Membership.Contracts;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Xunit;
+
+namespace DiCoPro.IntegrationTests;
+
+[Collection("Postgres")]
+public sealed class MembershipAndPrivacyIntegrationTests(DisposablePostgresFixture pg)
+{
+    [Fact]
+    public async Task MemberRegistry_DuplicateCodeRejected_PiiMaskedAndAudited_MigsEvaluated()
+    {
+        var db = await pg.CreateIsolatedDatabaseAsync("memb");
+        await using var factory = TestHostFactory.Create(db);
+        using var bhClient = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
+        using var cashierClient = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
+
+        await bhClient.PostAsJsonAsync("/api/v1/auth/bootstrap-admin", new
+        {
+            username = "bh_mem",
+            fullName = "Branch Head",
+            password = "StrongPassword123!",
+            role = CooperativeRoles.BranchHead
+        });
+        await bhClient.PostAsJsonAsync("/api/v1/auth/login", new { username = "bh_mem", password = "StrongPassword123!" });
+
+        await bhClient.PostAsJsonAsync("/api/v1/platform/users", new
+        {
+            username = "cash_mem",
+            fullName = "Cashier",
+            password = "CashierPassword123!",
+            role = CooperativeRoles.Cashier
+        });
+        await cashierClient.PostAsJsonAsync("/api/v1/auth/login", new { username = "cash_mem", password = "CashierPassword123!" });
+
+        // Seed baseline MIGS policy
+        var seedPolicy = await bhClient.PostAsJsonAsync("/api/v1/policies/seed-baseline", new { boardResolutionRef = "BR-2026-001" });
+        Assert.Equal(HttpStatusCode.Created, seedPolicy.StatusCode);
+
+        // 1. Register member with explicit code DCP-0001
+        var reg1 = await bhClient.PostAsJsonAsync("/api/v1/members", new
+        {
+            memberCode = "DCP-0001",
+            firstName = "Juan",
+            middleName = "Santos",
+            lastName = "Dela Cruz",
+            membershipType = MembershipTypes.Regular,
+            membershipStatus = MembershipStatuses.Active,
+            dateJoined = "2024-03-15",
+            address = "Purok 3, Poblacion",
+            municipality = "Dimiao",
+            province = "Bohol",
+            contactNumber = "09171234567",
+            email = "juan@example.ph",
+            ncfrsRegistered = true,
+            ncfrsNumber = "RSBSA-07-998877",
+            isCoconutFarmer = true,
+            isRiceFarmer = false,
+            farmAreaHectares = 3.25m
+        });
+        Assert.Equal(HttpStatusCode.Created, reg1.StatusCode);
+        var created = await reg1.Content.ReadFromJsonAsync<MemberSummaryDto>();
+        Assert.NotNull(created);
+        Assert.Equal("DCP-0001", created.MemberCode);
+        Assert.Contains("***", created.MaskedContactNumber);
+        Assert.DoesNotContain("09171234567", created.MaskedContactNumber);
+        Assert.DoesNotContain("RSBSA-07-998877", created.MaskedNcfrsNumber);
+
+        // 2. Duplicate member code rejected (409 Conflict)
+        var dup = await bhClient.PostAsJsonAsync("/api/v1/members", new
+        {
+            memberCode = "DCP-0001",
+            firstName = "Duplicate",
+            lastName = "Person",
+            membershipType = MembershipTypes.Regular,
+            membershipStatus = MembershipStatuses.Active,
+            dateJoined = "2025-01-01"
+        });
+        Assert.Equal(HttpStatusCode.Conflict, dup.StatusCode);
+
+        // 3. Default GET masks PII; Cashier denied unmasked PII (403); missing reason denied (422)
+        var maskedProfile = await cashierClient.GetFromJsonAsync<MemberProfileDto>($"/api/v1/members/{created.Id}");
+        Assert.NotNull(maskedProfile);
+        Assert.False(maskedProfile.PiiUnmasked);
+        Assert.DoesNotContain("09171234567", maskedProfile.ContactNumber);
+
+        var cashierUnmask = await cashierClient.GetAsync($"/api/v1/members/{created.Id}?unmaskPii=true&reason=Trying+to+peek");
+        Assert.Equal(HttpStatusCode.Forbidden, cashierUnmask.StatusCode);
+
+        var noReason = await bhClient.GetAsync($"/api/v1/members/{created.Id}?unmaskPii=true");
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, noReason.StatusCode);
+
+        // 4. Branch Head reveals PII with valid reason -> succeeds and writes audit.pii_access_logs
+        var unmasked = await bhClient.GetFromJsonAsync<MemberProfileDto>(
+            $"/api/v1/members/{created.Id}?unmaskPii=true&reason=Loan+underwriting+verification");
+        Assert.NotNull(unmasked);
+        Assert.True(unmasked.PiiUnmasked);
+        Assert.Equal("09171234567", unmasked.ContactNumber);
+        Assert.Equal("RSBSA-07-998877", unmasked.NcfrsNumber);
+
+        var piiLogs = await bhClient.GetFromJsonAsync<List<PiiAccessLogRecord>>("/api/v1/audit/pii-access?limit=10");
+        Assert.NotNull(piiLogs);
+        Assert.Contains(piiLogs, l => l.MemberId == created.Id && l.AccessScope == "MEMBER_PROFILE_UNMASKED");
+
+        // 5. Configurable MIGS evaluation: fails without seminar/CBU, passes after recording seminar + adequate CBU
+        var migsBefore = await bhClient.GetFromJsonAsync<MigsAdvisoryDto>($"/api/v1/members/{created.Id}/migs?paidUpCbu=200&maxPastDueDays=0");
+        Assert.NotNull(migsBefore);
+        Assert.False(migsBefore.IsGoodStanding);
+        Assert.Equal(2, migsBefore.Findings.Count); // CBU below 500 + 0 seminars
+
+        var semResp = await bhClient.PostAsJsonAsync($"/api/v1/members/{created.Id}/seminars", new
+        {
+            seminarTitle = "Annual Ownership & Governance Seminar",
+            seminarCategory = "OWNERSHIP",
+            hours = 4.0m,
+            venue = "Dimiao Barangay Hall"
+        });
+        Assert.Equal(HttpStatusCode.Created, semResp.StatusCode);
+
+        var migsAfter = await bhClient.GetFromJsonAsync<MigsAdvisoryDto>($"/api/v1/members/{created.Id}/migs?paidUpCbu=1500&maxPastDueDays=0");
+        Assert.NotNull(migsAfter);
+        Assert.True(migsAfter.IsGoodStanding);
+        Assert.Equal("MIGS_GOOD_STANDING", migsAfter.StatusLabel);
+    }
+}
