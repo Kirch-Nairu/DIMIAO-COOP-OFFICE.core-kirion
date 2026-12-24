@@ -1,14 +1,14 @@
 # Current Project SSOT
 
-- **LAST UPDATED:** 2026-12-24T17:40:00+08:00
-- **UPDATED UNDER AUTHORITY:** Engineer Kirch Ivan Balite — Discovery & Architecture Lock + `NEST-2` Authorization (2026-12-24)
+- **LAST UPDATED:** 2026-12-24T17:58:00+08:00
+- **UPDATED UNDER AUTHORITY:** Engineer Kirch Ivan Balite — `NEST-2` Merged to `main` (`78b534b372b40b7f932637b6e68a4490d338376d`) + Master Plan & Full Sequenced Build Handoff (`W-001`) Authorized (2026-12-24)
 
 ## Current authority
 
 - **ACCEPTED BRANCH:** `main`
-- **ACCEPTED SHA:** `6d96fdb1e176ee73b6581fa4d536295cb7e3e070`
-- **ACTIVE CANDIDATE BRANCH:** `forge/nest-init` (`NEST-2` governance materialization — awaiting review/merge to `main`)
-- **CURRENT PHASE:** Pre-Implementation Governed Blueprint (ready for Phase 1 Foundation Scaffolding handoff `W-001`)
+- **ACCEPTED SHA:** `78b534b372b40b7f932637b6e68a4490d338376d`
+- **ACTIVE CANDIDATE BRANCH:** `forge/plan-and-full-handoff` (committing `.forge/ENGINEERING_PLAN.md` + `001-dicopro-v1-full-build.md`)
+- **CURRENT PHASE:** Pre-Implementation Governed Master Plan → Ready to Launch Code Writer `W-001` (`V1`–`V10` Sequenced Build)
 
 ## System purpose
 
@@ -75,13 +75,8 @@
 
 ## Open work
 
-1. **Immediate Gate:** Engineer Kirch reviews and merges `forge/nest-init` into `main` (or authorizes branching `W-001` directly from `forge/nest-init`).
-2. **Phase 1 (`W-001`, PLANNED):** Modular Monolith Foundation Scaffolding (`.sln`, 10 module assemblies, `DiCoPro.Host`, `web/` React+TS shell, Docker Compose dev Postgres, architecture boundary tests, healthcheck).
-3. **Phase 2:** `PlatformTenancy` + Local Auth/RBAC + `AuditPrivacy` + Guided Onboarding Wizard skeleton.
-4. **Phase 3:** `PolicyRules` (Versioned Policy Dashboard + Dry-Run Simulator) + `AccountingGl` (CDA MC 2022-24 COA + Event-Driven Posting Engine + Trial Balance / Parity Checks).
-5. **Phase 4:** `Membership` (Directory, NCFRS/Agri, Seminars/GA, Member 360° & MIGS) + `CapitalDeposits` (CBU & Savings) + `Treasury` (Cash/Bank & Transfers).
-6. **Phase 5:** `Lending` (Origination, Atomic Deductions, Flat/Diminishing Schedules, Collections, Manual Penalty Review Queue, Restructures) + `CommercialPatronage` (Catalog, Billing, Partial-Payment AR, Patronage).
-7. **Phase 6:** `Documents` (Deterministic A4/Half-Letter PDFs + BIR OR/CV Serial Registry) + Hybrid Migration Wizard (10–20 Pilot Gate + Opening Balance Lock) + Windows Native Service Installer & Encrypted Backup Scheduler.
+1. **Immediate Gate:** Promote `forge/plan-and-full-handoff` into `main` so `.forge/ENGINEERING_PLAN.md` and `.forge/handoffs/001-dicopro-v1-full-build.md` are available to `W-001` at exact starting `main` SHA.
+2. **Full v1 Sequenced Build (`W-001`, PLANNED on `feat/dicopro-core-system`):** Execute Verticals `V1` through `V10` per [.forge/ENGINEERING_PLAN.md](ENGINEERING_PLAN.md) with one build-and-test-verified commit per vertical, then return to Maintainer for independent frozen-SHA review (`RISK-4`) and Technical Authority acceptance.
 
 ## Closed decisions
 

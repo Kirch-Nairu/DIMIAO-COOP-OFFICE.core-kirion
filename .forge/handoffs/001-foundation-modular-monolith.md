@@ -1,5 +1,7 @@
 # Forge Code Writer Handoff — `W-001` (Modular Monolith Foundation Scaffolding)
 
+> **STATUS: SUPERSEDED (2026-12-24)** — Superseded by [001-dicopro-v1-full-build.md](001-dicopro-v1-full-build.md) per explicit Technical Authority directive from Engineer Kirch Ivan Balite authorizing `W-001` to access [.forge/ENGINEERING_PLAN.md](../ENGINEERING_PLAN.md) and execute all 10 sequenced verticals (`V1`–`V10`) in one continuous session with one verified commit per vertical. Retained for historical audit traceability.
+
 ## Project
 
 - **PROJECT:** DiCoPro MPC — Digital Cooperative Management System

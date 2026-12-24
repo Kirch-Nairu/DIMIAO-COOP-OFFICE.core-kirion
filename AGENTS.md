@@ -5,7 +5,7 @@
 - **PROJECT:** DiCoPro MPC — Digital Cooperative Management System
 - **REPOSITORY:** `dicopro-mpc` (`C:/Users/arane/.gemini/antigravity/scratch/dicopro-mpc`, local-only)
 - **TECHNICAL AUTHORITY:** Engineer Kirch Ivan Balite
-- **FORGE NEST LEVEL:** `NEST-2` (Governed — candidate on `forge/nest-init`, pending Engineer Kirch review & merge to `main`)
+- **FORGE NEST LEVEL:** `NEST-2` (Governed — accepted on `main` @ `78b534b372b40b7f932637b6e68a4490d338376d`)
 - **CANONICAL FORGE PIN:** `https://github.com/Kirjane/Operation-FORGE.kirion` @ `86238cd6eb86aafa9477535014fab3e46a5573c7` (`GLOBAL_SUPERVISED` / `L1_SUPERVISED`)
 
 ## Purpose
@@ -29,8 +29,8 @@ DiCoPro MPC is a **standalone, per-cooperative / per-branch installable** LAN we
 
 - **DEFAULT BRANCH:** `main`
 - **CURRENT ACCEPTED BRANCH:** `main`
-- **CURRENT ACCEPTED SHA:** `6d96fdb1e176ee73b6581fa4d536295cb7e3e070`
-- **CURRENT PHASE:** Forge Nest Materialization (`forge/nest-init`) → Ready for Phase 1 Foundation Scaffolding handoff upon Engineer Kirch review/merge
+- **CURRENT ACCEPTED SHA:** `78b534b372b40b7f932637b6e68a4490d338376d`
+- **CURRENT PHASE:** Governed Blueprint & Master Plan Ready → Full Sequenced Vertical Build Handoff (`W-001`, `V1`–`V10`)
 
 ## Architecture invariants
 
@@ -54,6 +54,7 @@ All agents and writers MUST preserve these invariants unless Engineer Kirch expl
 - `src/Modules/<ModuleName>/` — Bounded Modular Monolith assemblies (each owns its domain, persistence/migrations, and explicit contracts).
 - `web/` — React + TypeScript SPA frontend.
 - `tests/` — Unit, architecture-boundary, disposable PostgreSQL integration, and browser E2E tests.
+- `ops/windows-service/` — Windows Service install/uninstall and encrypted backup restore-drill scripts.
 
 ## Security boundaries
 
@@ -84,6 +85,7 @@ All agents and writers MUST preserve these invariants unless Engineer Kirch expl
 - **SSOT:** [.forge/SSOT_CURRENT.md](.forge/SSOT_CURRENT.md)
 - **AUTHORITY:** [.forge/AUTHORITY.md](.forge/AUTHORITY.md)
 - **ARCHITECTURE:** [.forge/ARCHITECTURE.md](.forge/ARCHITECTURE.md)
+- **ENGINEERING PLAN:** [.forge/ENGINEERING_PLAN.md](.forge/ENGINEERING_PLAN.md)
 - **GOVERNANCE:** [.forge/GOVERNANCE.md](.forge/GOVERNANCE.md)
 - **DECISIONS (ADRs):** [.forge/decisions/](.forge/decisions/)
 - **ENGINEERING LOG:** [.forge/ENGINEERING_LOG.md](.forge/ENGINEERING_LOG.md)
