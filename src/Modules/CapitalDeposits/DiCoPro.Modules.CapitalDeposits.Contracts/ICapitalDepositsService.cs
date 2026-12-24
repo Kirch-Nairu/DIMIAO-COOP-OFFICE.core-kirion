@@ -1,0 +1,96 @@
+namespace DiCoPro.Modules.CapitalDeposits.Contracts;
+
+public static class CapitalAccountTypes
+{
+    public const string Cbu = "CBU";
+    public const string Savings = "SAVINGS";
+}
+
+public sealed record CapitalAccountDto(
+    Guid Id,
+    Guid MemberId,
+    string AccountType,
+    decimal CurrentBalance,
+    DateTimeOffset UpdatedAtUtc);
+
+public sealed record CapitalLedgerEntryDto(
+    Guid Id,
+    string ReferenceNo,
+    Guid AccountId,
+    Guid MemberId,
+    string AccountType,
+    DateOnly BusinessDate,
+    string EntryType,
+    decimal Amount,
+    decimal RunningBalance,
+    string? OrCvRef,
+    string SourceModule,
+    string SourceEventId,
+    Guid? JournalEntryId,
+    DateTimeOffset RecordedAtUtc);
+
+public sealed record WithdrawalRequestDto(
+    Guid Id,
+    Guid AccountId,
+    Guid MemberId,
+    string AccountType,
+    Guid CashBankAccountId,
+    decimal Amount,
+    DateOnly BusinessDate,
+    string? CvRef,
+    string Reason,
+    string Status,
+    Guid PreparedByUserId,
+    Guid? ApprovedByUserId,
+    Guid? JournalEntryId,
+    DateTimeOffset CreatedAtUtc,
+    DateTimeOffset? DecidedAtUtc);
+
+public interface ICapitalDepositsService
+{
+    Task<CapitalLedgerEntryDto> RecordDepositAsync(
+        Guid memberId,
+        string accountType,
+        Guid cashBankAccountId,
+        DateOnly businessDate,
+        decimal amount,
+        string? orRef,
+        string? remarks,
+        CancellationToken cancellationToken);
+
+    Task<WithdrawalRequestDto> RequestWithdrawalAsync(
+        Guid memberId,
+        string accountType,
+        Guid cashBankAccountId,
+        DateOnly businessDate,
+        decimal amount,
+        string? cvRef,
+        string reason,
+        CancellationToken cancellationToken);
+
+    Task<WithdrawalRequestDto> ApproveWithdrawalAsync(Guid withdrawalRequestId, CancellationToken cancellationToken);
+
+    Task<CapitalLedgerEntryDto> CreditLoanRetentionInActiveTxAsync(
+        Guid memberId,
+        string accountType,
+        DateOnly businessDate,
+        decimal amount,
+        string sourceEventId,
+        Guid journalEntryId,
+        string? orRef,
+        CancellationToken cancellationToken);
+
+    Task<CapitalLedgerEntryDto> PostOpeningBalanceInActiveTxAsync(
+        Guid memberId,
+        string accountType,
+        DateOnly businessDate,
+        decimal amount,
+        string sourceEventId,
+        Guid journalEntryId,
+        CancellationToken cancellationToken);
+
+    Task<IReadOnlyList<CapitalAccountDto>> GetMemberAccountsAsync(Guid memberId, CancellationToken cancellationToken);
+    Task<IReadOnlyList<CapitalLedgerEntryDto>> GetMemberLedgerAsync(Guid memberId, int limit, CancellationToken cancellationToken);
+    Task<IReadOnlyList<WithdrawalRequestDto>> ListWithdrawalRequestsAsync(string? status, CancellationToken cancellationToken);
+    Task<decimal> GetMemberBalanceAsync(Guid memberId, string accountType, CancellationToken cancellationToken);
+}
