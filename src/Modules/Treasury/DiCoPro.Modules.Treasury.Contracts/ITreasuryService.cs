@@ -47,6 +47,8 @@ public interface ITreasuryService
     Task<IReadOnlyList<CashBankAccountDto>> ListCashBankAccountsAsync(CancellationToken cancellationToken);
     Task<CashBankAccountDto> GetAccountByCodeAsync(string accountCode, CancellationToken cancellationToken);
     Task<CashBankAccountDto> GetAccountByIdAsync(Guid accountId, CancellationToken cancellationToken);
+    Task<CashTransactionDto> GetTransactionByIdAsync(Guid transactionId, CancellationToken cancellationToken);
+    Task<CashTransactionDto?> FindTransactionBySourceEventIdAsync(string sourceEventId, CancellationToken cancellationToken);
     Task<CashTransactionDto> RecordMovementInActiveTxAsync(RecordTreasuryMovementCommand command, CancellationToken cancellationToken);
     Task<CashTransactionDto> RecordStandaloneReceiptAsync(
         Guid cashBankAccountId,

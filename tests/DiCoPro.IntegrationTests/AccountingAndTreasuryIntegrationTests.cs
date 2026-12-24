@@ -122,6 +122,12 @@ public sealed class AccountingAndTreasuryIntegrationTests(DisposablePostgresFixt
 
         var revResp = await bkClient.PostJsonIdempotentAsync($"/api/v1/accounting/journals/{draftJv.Id}/reverse", new { reason = "Duplicate bill accrual" });
         Assert.Equal(HttpStatusCode.Created, revResp.StatusCode);
+        var revDraft = await revResp.Content.ReadFromJsonAsync<JournalEntryDto>();
+        Assert.Equal("DRAFT", revDraft!.Status);
+
+        // Maker cannot self-post reversal draft (403); Branch Head posts it (200) -> original transitions to REVERSED & nets to 0.00!
+        Assert.Equal(HttpStatusCode.Forbidden, (await bkClient.PostIdempotentAsync($"/api/v1/accounting/journals/{revDraft.Id}/post")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await bhClient.PostIdempotentAsync($"/api/v1/accounting/journals/{revDraft.Id}/post")).StatusCode);
 
         var tbAfterRev = await bkClient.GetFromJsonAsync<TrialBalanceReportDto>("/api/v1/accounting/trial-balance");
         Assert.True(tbAfterRev!.IsBalanced);

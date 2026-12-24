@@ -14,6 +14,7 @@ public sealed class PolicyRulesService(
     IBusinessClock clock,
     IActorContext actorContext,
     IPlatformTenancyService tenancyService,
+    IChartOfAccountsRoleLookup coaRoleLookup,
     IAuditPrivacyService auditService) : IPolicyRulesService
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
@@ -26,6 +27,14 @@ public sealed class PolicyRulesService(
         if (string.IsNullOrWhiteSpace(boardResolutionRef))
         {
             throw new DomainRuleException("BOARD_RESOLUTION_REQUIRED", "Initial policy baseline requires a Board Resolution Reference.");
+        }
+
+        var currentOffice = await tenancyService.GetOfficeProfileAsync(cancellationToken);
+        if (currentOffice.OnboardingState is not (OnboardingStates.Step1OfficeProfile or OnboardingStates.Step2Modules or OnboardingStates.Step3PolicySeed or OnboardingStates.Step4CoaPosting))
+        {
+            throw new DomainRuleException(
+                "BASELINE_SEED_LOCKED",
+                $"SeedDiCoProBaseline is only permitted during initial onboarding (current state: '{currentOffice.OnboardingState}').");
         }
 
         await unitOfWork.BeginTransactionAsync(cancellationToken);
@@ -134,7 +143,8 @@ public sealed class PolicyRulesService(
     {
         var actor = actorContext.RequireRole(CooperativeRoles.BranchHead, CooperativeRoles.Bookkeeper, CooperativeRoles.SystemAdmin);
         var tier = PolicyDryRunSimulator.ResolveTier(policyDomain);
-        var dryRun = PolicyDryRunSimulator.Simulate(policyDomain, payloadJson);
+        var activeCoaRoles = await coaRoleLookup.GetActiveSystemRolesAsync(cancellationToken);
+        var dryRun = PolicyDryRunSimulator.Simulate(policyDomain, payloadJson, activeCoaRoles);
         if (!dryRun.IsValid)
         {
             throw new DomainRuleException("POLICY_DRY_RUN_FAILED", string.Join(" ", dryRun.Errors));
@@ -156,16 +166,19 @@ public sealed class PolicyRulesService(
             Guid? approvedBy = tier == PolicyTiers.Tier1Operational ? actor.UserId : null;
             var smallBranchOverride = false;
 
-            if (tier == PolicyTiers.Tier2Financial && await tenancyService.IsSmallBranchOverrideEnabledAsync(cancellationToken))
+            // Unilateral small-branch Tier 2 override is restricted strictly to BranchHead / SystemAdmin (never Bookkeeper)
+            if (tier == PolicyTiers.Tier2Financial &&
+                actor.IsInRole(CooperativeRoles.BranchHead, CooperativeRoles.SystemAdmin) &&
+                await tenancyService.IsSmallBranchOverrideEnabledAsync(cancellationToken))
             {
                 initialStatus = "ACTIVE";
                 approvedBy = actor.UserId;
                 smallBranchOverride = true;
             }
 
-            if (initialStatus == "ACTIVE")
+            if (initialStatus == "ACTIVE" && effectiveFrom <= clock.BusinessDate)
             {
-                await SupersedePreviousActiveAsync(policyDomain, policyKey, cancellationToken);
+                await SupersedePreviousActiveUpToDateAsync(policyDomain, policyKey, effectiveFrom, cancellationToken);
             }
 
             await using var cmd = unitOfWork.Connection.CreateCommand();
@@ -233,13 +246,18 @@ public sealed class PolicyRulesService(
                 throw new DomainRuleException("INVALID_POLICY_STATUS", $"Policy version is in status '{target.Status}' and cannot be approved.");
             }
 
-            var smallBranchOverride = await tenancyService.IsSmallBranchOverrideEnabledAsync(cancellationToken);
+            var smallBranchOverride = await tenancyService.IsSmallBranchOverrideEnabledAsync(cancellationToken) &&
+                                      approver.IsInRole(CooperativeRoles.BranchHead, CooperativeRoles.SystemAdmin);
             if (target.PreparedByUserId == approver.UserId && !smallBranchOverride)
             {
                 throw new ForbiddenOperationException("Maker-checker violation: Tier 2 financial policy requires a second distinct approver (Bookkeeper or Audit Oversight).");
             }
 
-            await SupersedePreviousActiveAsync(target.PolicyDomain, target.PolicyKey, cancellationToken);
+            // Preserve currently active version when approving a future-dated policy!
+            if (target.EffectiveFrom <= clock.BusinessDate)
+            {
+                await SupersedePreviousActiveUpToDateAsync(target.PolicyDomain, target.PolicyKey, target.EffectiveFrom, cancellationToken);
+            }
 
             await using var cmd = unitOfWork.Connection.CreateCommand();
             cmd.Transaction = unitOfWork.CurrentTransaction;
@@ -438,17 +456,18 @@ public sealed class PolicyRulesService(
         return Convert.ToInt32(await cmd.ExecuteScalarAsync(cancellationToken));
     }
 
-    private async Task SupersedePreviousActiveAsync(string domain, string key, CancellationToken cancellationToken)
+    private async Task SupersedePreviousActiveUpToDateAsync(string domain, string key, DateOnly effectiveFrom, CancellationToken cancellationToken)
     {
         await using var cmd = unitOfWork.Connection.CreateCommand();
         cmd.Transaction = unitOfWork.CurrentTransaction;
         cmd.CommandText = """
             UPDATE policy.policy_versions
             SET status = 'SUPERSEDED'
-            WHERE policy_domain = @dom AND policy_key = @key AND status = 'ACTIVE';
+            WHERE policy_domain = @dom AND policy_key = @key AND status = 'ACTIVE' AND effective_from <= @eff;
             """;
         cmd.Parameters.AddWithValue("dom", domain);
         cmd.Parameters.AddWithValue("key", key.Trim().ToUpperInvariant());
+        cmd.Parameters.AddWithValue("eff", effectiveFrom);
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -467,7 +486,7 @@ public sealed class PolicyRulesService(
                    rollback_from_version_id, payload_jsonb::text, created_at_utc
             FROM policy.policy_versions
             WHERE policy_domain = @dom AND policy_key = @key AND status = 'ACTIVE' AND effective_from <= @bdate
-            ORDER BY version_no DESC
+            ORDER BY effective_from DESC, version_no DESC
             LIMIT 1;
             """;
         cmd.Parameters.AddWithValue("dom", domain);

@@ -34,11 +34,12 @@ public sealed class PolicyRulesModuleInstaller : IModuleInstaller
         group.MapPost("/seed-baseline", async (SeedBaselineRequest req, PolicyRulesService svc, CancellationToken ct) =>
             Results.Created("/api/v1/policies", await svc.SeedDiCoProBaselineAsync(req.BoardResolutionRef, ct)));
 
-        group.MapPost("/simulate", (SimulatePolicyRequest req, IActorContext actorContext) =>
+        group.MapPost("/simulate", async (SimulatePolicyRequest req, IActorContext actorContext, IChartOfAccountsRoleLookup coaLookup, CancellationToken ct) =>
         {
             actorContext.RequireAuthenticated();
             var payloadJson = req.Payload.GetRawText();
-            var result = PolicyDryRunSimulator.Simulate(req.PolicyDomain, payloadJson);
+            var activeRoles = await coaLookup.GetActiveSystemRolesAsync(ct);
+            var result = PolicyDryRunSimulator.Simulate(req.PolicyDomain, payloadJson, activeRoles);
             return result.IsValid ? Results.Ok(result) : Results.UnprocessableEntity(result);
         });
 

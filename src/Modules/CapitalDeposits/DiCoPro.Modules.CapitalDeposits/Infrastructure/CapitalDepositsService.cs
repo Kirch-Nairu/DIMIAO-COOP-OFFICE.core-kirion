@@ -2,6 +2,7 @@ using DiCoPro.BuildingBlocks;
 using DiCoPro.Modules.AccountingGl.Contracts;
 using DiCoPro.Modules.AuditPrivacy.Contracts;
 using DiCoPro.Modules.CapitalDeposits.Contracts;
+using DiCoPro.Modules.Documents.Contracts;
 using DiCoPro.Modules.Membership.Contracts;
 using DiCoPro.Modules.PlatformTenancy.Contracts;
 using DiCoPro.Modules.PolicyRules.Contracts;
@@ -19,6 +20,7 @@ public sealed class CapitalDepositsService(
     IMembershipService membershipService,
     ITreasuryService treasuryService,
     IAccountingGlService accountingGl,
+    IPhysicalSerialRegistryService serialRegistry,
     IAuditPrivacyService auditService) : ICapitalDepositsService, ISubledgerParityProvider
 {
     public async Task<CapitalLedgerEntryDto> RecordDepositAsync(
@@ -48,6 +50,12 @@ public sealed class CapitalDepositsService(
             var (accountId, currentBalance) = await EnsureAndLockAccountAsync(memberId, normalizedType, cancellationToken);
 
             var eventId = Guid.NewGuid().ToString();
+            if (!string.IsNullOrWhiteSpace(orRef))
+            {
+                await serialRegistry.RegisterPhysicalSerialInActiveTxAsync(
+                    PhysicalSerialTypes.BirOr, orRef, "CapitalDeposits", eventId, cancellationToken);
+            }
+
             var glRole = normalizedType == CapitalAccountTypes.Cbu
                 ? SystemAccountRoles.MembersShareCapital
                 : SystemAccountRoles.MembersSavingsDeposits;
@@ -172,7 +180,8 @@ public sealed class CapitalDepositsService(
             await unitOfWork.CommitAsync(cancellationToken);
 
             var approvalMatrix = await policyService.GetApprovalMatrixAsync(cancellationToken);
-            if (!approvalMatrix.RequireMakerCheckerOnWithdrawals)
+            if (!approvalMatrix.RequireMakerCheckerOnWithdrawals &&
+                actor.IsInRole(CooperativeRoles.BranchHead, CooperativeRoles.Bookkeeper, CooperativeRoles.SystemAdmin))
             {
                 return await ApproveWithdrawalAsync(reqId, cancellationToken);
             }
@@ -242,6 +251,12 @@ public sealed class CapitalDepositsService(
             }
 
             var eventId = req.Id.ToString();
+            if (!string.IsNullOrWhiteSpace(req.CvRef))
+            {
+                await serialRegistry.RegisterPhysicalSerialInActiveTxAsync(
+                    PhysicalSerialTypes.CashVoucher, req.CvRef, "CapitalDeposits", eventId, cancellationToken);
+            }
+
             var glRole = req.AccountType == CapitalAccountTypes.Cbu
                 ? SystemAccountRoles.MembersShareCapital
                 : SystemAccountRoles.MembersSavingsDeposits;

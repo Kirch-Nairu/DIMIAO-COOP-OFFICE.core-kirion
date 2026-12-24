@@ -19,7 +19,10 @@ public static class PolicyDryRunSimulator
         _ => throw new DomainRuleException("UNKNOWN_POLICY_DOMAIN", $"Unsupported policy domain '{policyDomain}'.")
     };
 
-    public static PolicyDryRunPreviewDto Simulate(string policyDomain, string payloadJson)
+    public static PolicyDryRunPreviewDto Simulate(
+        string policyDomain,
+        string payloadJson,
+        IReadOnlySet<string>? activeCoaSystemRoles = null)
     {
         var errors = new List<string>();
         if (string.IsNullOrWhiteSpace(payloadJson))
@@ -56,8 +59,40 @@ public static class PolicyDryRunSimulator
                 errors.Add("CbuRetentionRate must be between 0.00 and 0.20.");
             if (loan.ServiceChargeRate + loan.SavingsRetentionRate + loan.CbuRetentionRate >= 1.0m)
                 errors.Add("Total origination deductions cannot equal or exceed 100% of principal.");
+            if (loan.MonthlyPenaltyRate < 0m || loan.MonthlyPenaltyRate > 0.25m)
+                errors.Add("MonthlyPenaltyRate must be between 0.00 and 0.25.");
+            if (loan.MaturityDefaultPenaltyRate < 0m || loan.MaturityDefaultPenaltyRate > 0.25m)
+                errors.Add("MaturityDefaultPenaltyRate must be between 0.00 and 0.25.");
+            if (loan.RestructureMonthlyInterestRate < 0m || loan.RestructureMonthlyInterestRate > 0.25m)
+                errors.Add("RestructureMonthlyInterestRate must be between 0.00 and 0.25.");
+            if (loan.RestructureTermMonths < 1 || loan.RestructureTermMonths > 120)
+                errors.Add("RestructureTermMonths must be between 1 and 120.");
             if (loan.MaxRestructures < 0 || loan.MaxRestructures > 10)
                 errors.Add("MaxRestructures must be between 0 and 10.");
+
+            var allocKeys = (loan.PaymentAllocationOrder ?? [])
+                .Select(k => k.Trim().ToUpperInvariant())
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (!allocKeys.Contains("PENALTY") || !allocKeys.Contains("INTEREST") || !allocKeys.Contains("PRINCIPAL"))
+            {
+                errors.Add("PaymentAllocationOrder must include Penalty, Interest, and Principal.");
+            }
+
+            if (activeCoaSystemRoles is { Count: > 0 })
+            {
+                var requiredRoles = new List<string> { "LOANS_RECEIVABLE", "INTEREST_INCOME_LOANS", "PENALTY_INCOME" };
+                if (loan.ServiceChargeRate > 0m) requiredRoles.Add("LOAN_SERVICE_FEE_INCOME");
+                if (loan.SavingsRetentionRate > 0m) requiredRoles.Add("MEMBERS_SAVINGS");
+                if (loan.CbuRetentionRate > 0m) requiredRoles.Add("MEMBERS_SHARE_CAPITAL");
+
+                foreach (var reqRole in requiredRoles)
+                {
+                    if (!activeCoaSystemRoles.Contains(reqRole))
+                    {
+                        errors.Add($"Active Chart of Accounts is missing required system account role '{reqRole}'.");
+                    }
+                }
+            }
 
             if (errors.Count > 0) return Invalid(errors);
 
@@ -67,11 +102,16 @@ public static class PolicyDryRunSimulator
             var cbuRetention = samplePrincipal.MultiplyByRate(loan.CbuRetentionRate);
             var netProceeds = samplePrincipal - serviceCharge - savingsRetention - cbuRetention;
 
-            var totalInterest = loan.InterestMethod == InterestMethods.FlatAddOn
-                ? Money.Php(samplePrincipal.Amount * loan.MonthlyInterestRate * loan.StandardTermMonths)
-                : EstimateDiminishingTotalInterest(samplePrincipal.Amount, loan.MonthlyInterestRate, loan.StandardTermMonths);
-
-            var monthlyAmort = Money.Php((samplePrincipal.Amount + totalInterest.Amount) / loan.StandardTermMonths);
+            decimal monthlyAmort;
+            if (loan.InterestMethod == InterestMethods.FlatAddOn)
+            {
+                var totalInterest = Money.Php(samplePrincipal.Amount * loan.MonthlyInterestRate * loan.StandardTermMonths);
+                monthlyAmort = Money.Php((samplePrincipal.Amount + totalInterest.Amount) / loan.StandardTermMonths).Amount;
+            }
+            else
+            {
+                monthlyAmort = ComputeDiminishingLevelPayment(samplePrincipal.Amount, loan.MonthlyInterestRate, loan.StandardTermMonths);
+            }
 
             var lines = new List<DryRunJournalLinePreview>
             {
@@ -100,13 +140,45 @@ public static class PolicyDryRunSimulator
                 savingsRetention.Amount,
                 cbuRetention.Amount,
                 netProceeds.Amount,
-                monthlyAmort.Amount,
+                monthlyAmort,
                 totalDr,
                 totalCr,
                 lines);
         }
 
-        // Validate JSON syntax for other policy domains
+        if (policyDomain == PolicyDomains.PostingRule)
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(payloadJson);
+                if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                {
+                    return Invalid(["PostingRule payload must be a JSON object."]);
+                }
+
+                if (!doc.RootElement.TryGetProperty("debitRole", out var drRole) || string.IsNullOrWhiteSpace(drRole.GetString()))
+                    errors.Add("PostingRule requires non-empty 'debitRole'.");
+                if (!doc.RootElement.TryGetProperty("creditRole", out var crRole) || string.IsNullOrWhiteSpace(crRole.GetString()))
+                    errors.Add("PostingRule requires non-empty 'creditRole'.");
+
+                if (errors.Count == 0 && activeCoaSystemRoles is { Count: > 0 })
+                {
+                    var d = drRole.GetString()!;
+                    var c = crRole.GetString()!;
+                    if (!activeCoaSystemRoles.Contains(d))
+                        errors.Add($"PostingRule debitRole '{d}' is not mapped to an active COA account.");
+                    if (!activeCoaSystemRoles.Contains(c))
+                        errors.Add($"PostingRule creditRole '{c}' is not mapped to an active COA account.");
+                }
+
+                if (errors.Count > 0) return Invalid(errors);
+            }
+            catch (JsonException ex)
+            {
+                return Invalid([$"Malformed PostingRule JSON: {ex.Message}"]);
+            }
+        }
+
         try
         {
             using var doc = JsonDocument.Parse(payloadJson);
@@ -120,35 +192,23 @@ public static class PolicyDryRunSimulator
             return Invalid([$"Malformed JSON payload: {ex.Message}"]);
         }
 
-        return new PolicyDryRunPreviewDto(
-            true,
-            [],
-            0m,
-            0m,
-            0m,
-            0m,
-            0m,
-            0m,
-            0m,
-            0m,
-            []);
+        return new PolicyDryRunPreviewDto(true, [], 0m, 0m, 0m, 0m, 0m, 0m, 0m, 0m, []);
     }
 
-    private static Money EstimateDiminishingTotalInterest(decimal principal, decimal monthlyRate, int termMonths)
+    private static decimal ComputeDiminishingLevelPayment(decimal principal, decimal monthlyRate, int termMonths)
     {
-        if (monthlyRate == 0m) return Money.Zero;
-        var basePrincipalSlice = decimal.Round(principal / termMonths, 2, MidpointRounding.AwayFromZero);
-        var remaining = principal;
-        var totalInterest = 0m;
-        for (var i = 1; i <= termMonths; i++)
+        if (monthlyRate == 0m)
         {
-            var interest = decimal.Round(remaining * monthlyRate, 2, MidpointRounding.AwayFromZero);
-            totalInterest += interest;
-            var principalSlice = i == termMonths ? remaining : Math.Min(remaining, basePrincipalSlice);
-            remaining -= principalSlice;
+            return decimal.Round(principal / termMonths, 2, MidpointRounding.AwayFromZero);
         }
 
-        return Money.Php(totalInterest);
+        var factor = 1m;
+        for (var i = 0; i < termMonths; i++)
+        {
+            factor *= 1m + monthlyRate;
+        }
+
+        return decimal.Round(principal * (monthlyRate * factor) / (factor - 1m), 2, MidpointRounding.AwayFromZero);
     }
 
     private static PolicyDryRunPreviewDto Invalid(IReadOnlyList<string> errors) =>

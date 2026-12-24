@@ -15,6 +15,7 @@
     <ProjectReference Include="..\..\CapitalDeposits\DiCoPro.Modules.CapitalDeposits.Contracts\DiCoPro.Modules.CapitalDeposits.Contracts.csproj" />
     <ProjectReference Include="..\..\Lending\DiCoPro.Modules.Lending.Contracts\DiCoPro.Modules.Lending.Contracts.csproj" />
     <ProjectReference Include="..\..\AccountingGl\DiCoPro.Modules.AccountingGl.Contracts\DiCoPro.Modules.AccountingGl.Contracts.csproj" />
+    <ProjectReference Include="..\..\Treasury\DiCoPro.Modules.Treasury.Contracts\DiCoPro.Modules.Treasury.Contracts.csproj" />
     <ProjectReference Include="..\..\CommercialPatronage\DiCoPro.Modules.CommercialPatronage.Contracts\DiCoPro.Modules.CommercialPatronage.Contracts.csproj" />
   </ItemGroup>
 </Project>

@@ -84,9 +84,12 @@ public static class LoanCalculationEngine
             throw new DomainRuleException("INVALID_INTEREST_RATE", "Monthly interest rate cannot be negative.");
         }
 
-        return interestMethod == InterestMethods.DiminishingBalance
-            ? GenerateDiminishingSchedule(principal, monthlyInterestRate, termMonths, startDate)
-            : GenerateFlatAddOnSchedule(principal, monthlyInterestRate, termMonths, startDate);
+        return interestMethod switch
+        {
+            InterestMethods.DiminishingBalance => GenerateDiminishingSchedule(principal, monthlyInterestRate, termMonths, startDate),
+            InterestMethods.FlatAddOn => GenerateFlatAddOnSchedule(principal, monthlyInterestRate, termMonths, startDate),
+            _ => throw new DomainRuleException("INVALID_INTEREST_METHOD", $"Unsupported interest method '{interestMethod}'.")
+        };
     }
 
     private static IReadOnlyList<ScheduledInstallment> GenerateFlatAddOnSchedule(

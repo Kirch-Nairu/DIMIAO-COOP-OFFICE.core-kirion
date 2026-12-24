@@ -1,7 +1,9 @@
 using DiCoPro.BuildingBlocks;
 using DiCoPro.Modules.AccountingGl.Contracts;
 using DiCoPro.Modules.AuditPrivacy.Contracts;
+using DiCoPro.Modules.Documents.Contracts;
 using DiCoPro.Modules.PlatformTenancy.Contracts;
+using DiCoPro.Modules.PolicyRules.Contracts;
 using DiCoPro.Modules.Treasury.Contracts;
 using Npgsql;
 
@@ -12,9 +14,22 @@ public sealed class TreasuryService(
     IBusinessClock clock,
     IActorContext actorContext,
     IPlatformTenancyService tenancyService,
+    IPolicyRulesService policyService,
     IAccountingGlService accountingGl,
+    IPhysicalSerialRegistryService serialRegistry,
     IAuditPrivacyService auditService) : ITreasuryService, ISubledgerParityProvider
 {
+    private static readonly HashSet<string> ProtectedControlAccountRoles = new(StringComparer.OrdinalIgnoreCase)
+    {
+        SystemAccountRoles.CashOnHand,
+        SystemAccountRoles.PettyCash,
+        SystemAccountRoles.BankGeneral,
+        SystemAccountRoles.BankSavings,
+        SystemAccountRoles.LoansReceivable,
+        SystemAccountRoles.MembersShareCapital,
+        SystemAccountRoles.MembersSavingsDeposits,
+        SystemAccountRoles.TradeAccountsReceivable
+    };
     public async Task<IReadOnlyList<CashBankAccountDto>> SeedDefaultCashBankAccountsAsync(CancellationToken cancellationToken)
     {
         actorContext.RequireRole(CooperativeRoles.BranchHead, CooperativeRoles.Bookkeeper, CooperativeRoles.SystemAdmin);
@@ -132,6 +147,47 @@ public sealed class TreasuryService(
         return ReadAccount(reader);
     }
 
+    public async Task<CashTransactionDto> GetTransactionByIdAsync(Guid transactionId, CancellationToken cancellationToken)
+    {
+        actorContext.RequireAuthenticated();
+        await unitOfWork.OpenAsync(cancellationToken);
+        await using var cmd = unitOfWork.Connection.CreateCommand();
+        cmd.Transaction = unitOfWork.CurrentTransaction;
+        cmd.CommandText = """
+            SELECT id, reference_no, business_date, direction, cash_bank_account_id, amount, counterparty_name,
+                   member_id, source_module, source_event_id, or_cv_ref, journal_entry_id, recorded_at_utc
+            FROM treasury.cash_transactions
+            WHERE id = @id;
+            """;
+        cmd.Parameters.AddWithValue("id", transactionId);
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            throw new NotFoundDomainException($"Treasury cash transaction '{transactionId}' was not found.");
+        }
+
+        return ReadTransaction(reader);
+    }
+
+    public async Task<CashTransactionDto?> FindTransactionBySourceEventIdAsync(string sourceEventId, CancellationToken cancellationToken)
+    {
+        actorContext.RequireAuthenticated();
+        await unitOfWork.OpenAsync(cancellationToken);
+        await using var cmd = unitOfWork.Connection.CreateCommand();
+        cmd.Transaction = unitOfWork.CurrentTransaction;
+        cmd.CommandText = """
+            SELECT id, reference_no, business_date, direction, cash_bank_account_id, amount, counterparty_name,
+                   member_id, source_module, source_event_id, or_cv_ref, journal_entry_id, recorded_at_utc
+            FROM treasury.cash_transactions
+            WHERE source_event_id = @seid
+            ORDER BY recorded_at_utc DESC
+            LIMIT 1;
+            """;
+        cmd.Parameters.AddWithValue("seid", sourceEventId);
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken) ? ReadTransaction(reader) : null;
+    }
+
     public async Task<CashTransactionDto> RecordMovementInActiveTxAsync(RecordTreasuryMovementCommand command, CancellationToken cancellationToken)
     {
         var actor = actorContext.RequireAuthenticated();
@@ -184,12 +240,19 @@ public sealed class TreasuryService(
     {
         actorContext.RequireRole(CooperativeRoles.Cashier, CooperativeRoles.Bookkeeper, CooperativeRoles.BranchHead, CooperativeRoles.SystemAdmin);
         await tenancyService.RequireLiveOrPilotAllowedAsync(allowPilot: false, cancellationToken);
+        EnsureNotProtectedControlRole(creditSystemRole, "standalone cash receipt");
         var amt = Money.Php(amount).Amount;
         await unitOfWork.BeginTransactionAsync(cancellationToken);
         try
         {
             var account = await LockAccountForUpdateAsync(cashBankAccountId, cancellationToken);
             var eventId = Guid.NewGuid().ToString();
+            if (!string.IsNullOrWhiteSpace(orRef))
+            {
+                await serialRegistry.RegisterPhysicalSerialInActiveTxAsync(
+                    PhysicalSerialTypes.BirOr, orRef, "Treasury", eventId, cancellationToken);
+            }
+
             var jv = await accountingGl.PostOperationalEntryInActiveTxAsync(new PostJournalCommand(
                 businessDate,
                 description,
@@ -233,14 +296,30 @@ public sealed class TreasuryService(
         string? cvRef,
         CancellationToken cancellationToken)
     {
-        actorContext.RequireRole(CooperativeRoles.Cashier, CooperativeRoles.Bookkeeper, CooperativeRoles.BranchHead, CooperativeRoles.SystemAdmin);
+        var actor = actorContext.RequireRole(CooperativeRoles.Cashier, CooperativeRoles.Bookkeeper, CooperativeRoles.BranchHead, CooperativeRoles.SystemAdmin);
         await tenancyService.RequireLiveOrPilotAllowedAsync(allowPilot: false, cancellationToken);
+        EnsureNotProtectedControlRole(debitSystemRole, "standalone cash disbursement");
         var amt = Money.Php(amount).Amount;
+
+        var approvalMatrix = await policyService.GetApprovalMatrixAsync(cancellationToken);
+        if (amt >= approvalMatrix.HighValueDisbursementThreshold &&
+            !actor.IsInRole(CooperativeRoles.BranchHead, CooperativeRoles.SystemAdmin))
+        {
+            throw new ForbiddenOperationException(
+                $"High-value disbursement ({amt:N2} >= {approvalMatrix.HighValueDisbursementThreshold:N2}) requires Branch Head or System Admin authority.");
+        }
+
         await unitOfWork.BeginTransactionAsync(cancellationToken);
         try
         {
             var account = await LockAccountForUpdateAsync(cashBankAccountId, cancellationToken);
             var eventId = Guid.NewGuid().ToString();
+            if (!string.IsNullOrWhiteSpace(cvRef))
+            {
+                await serialRegistry.RegisterPhysicalSerialInActiveTxAsync(
+                    PhysicalSerialTypes.CashVoucher, cvRef, "Treasury", eventId, cancellationToken);
+            }
+
             var jv = await accountingGl.PostOperationalEntryInActiveTxAsync(new PostJournalCommand(
                 businessDate,
                 description,
@@ -411,8 +490,34 @@ public sealed class TreasuryService(
             throw new NotFoundDomainException($"Treasury account '{accountId}' was not found.");
         }
 
-        return ReadAccount(reader);
+        var account = ReadAccount(reader);
+        if (!account.IsActive)
+        {
+            throw new DomainRuleException("INACTIVE_TREASURY_ACCOUNT", $"Treasury account '{account.AccountName}' is inactive.");
+        }
+
+        return account;
     }
+
+    private static void EnsureNotProtectedControlRole(string systemRole, string contextLabel)
+    {
+        if (string.IsNullOrWhiteSpace(systemRole) || ProtectedControlAccountRoles.Contains(systemRole.Trim()))
+        {
+            throw new DomainRuleException(
+                "PROTECTED_CONTROL_ACCOUNT_ROLE",
+                $"System role '{systemRole}' is a subledger or cash control account and cannot be posted directly via {contextLabel}. Use the owning subledger module.");
+        }
+    }
+
+    private static CashTransactionDto ReadTransaction(NpgsqlDataReader reader) =>
+        new(
+            reader.GetGuid(0), reader.GetString(1), reader.GetFieldValue<DateOnly>(2),
+            reader.GetString(3), reader.GetGuid(4), reader.GetDecimal(5), reader.GetString(6),
+            reader.IsDBNull(7) ? null : reader.GetGuid(7),
+            reader.GetString(8), reader.GetString(9),
+            reader.IsDBNull(10) ? null : reader.GetString(10),
+            reader.IsDBNull(11) ? null : reader.GetGuid(11),
+            reader.GetFieldValue<DateTimeOffset>(12));
 
     private async Task<CashTransactionDto> InsertCashTransactionRowAsync(
         Guid cashBankAccountId,

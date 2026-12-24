@@ -93,4 +93,5 @@ public interface ILendingService
     Task<IReadOnlyList<LoanPaymentDto>> ListLoanPaymentsAsync(Guid loanId, CancellationToken cancellationToken);
     Task<decimal> GetMemberTotalLoanInterestPaidAsync(Guid memberId, DateOnly? fromDate, DateOnly? toDate, CancellationToken cancellationToken);
     Task<int> GetMemberMaxPastDueDaysAsync(Guid memberId, DateOnly asOfDate, CancellationToken cancellationToken);
+    Task<bool> LoanNumberExistsAsync(string loanNo, CancellationToken cancellationToken);
 }

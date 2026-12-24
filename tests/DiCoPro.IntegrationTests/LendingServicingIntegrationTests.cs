@@ -116,8 +116,36 @@ public sealed class LendingServicingIntegrationTests(DisposablePostgresFixture p
         });
         Assert.Equal(HttpStatusCode.OK, bhWaive.StatusCode);
 
-        // 3. REST-EX-001 Regression: Missing Board Resolution Ref rejected (422)
-        var badRest = await bhClient.PostJsonIdempotentAsync($"/api/v1/loans/{applied.Id}/restructure", new
+        // 3. Restructure blocked when unpaid approved penalty / overdue interest remain unsettled (MAT-3!)
+        var blockedByArrears = await bhClient.PostJsonIdempotentAsync($"/api/v1/loans/{applied.Id}/restructure", new
+        {
+            restructureDate = "2026-03-15",
+            newTermMonths = 3,
+            newMonthlyInterestRate = 0.02m,
+            boardResolutionRef = "BR-2026-REST-01",
+            reason = "Should fail before arrears cleared"
+        });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, blockedByArrears.StatusCode);
+
+        // Settle the 2 overdue installments' penalty + interest + principal (or release a second clean loan for exact ₱10,500 balance test!)
+        var cleanApplied = await (await loClient.PostJsonIdempotentAsync("/api/v1/loans", new
+        {
+            memberId = member.Id,
+            productCode = "REGULAR_LOAN",
+            principalAmount = 10_500.00m,
+            purpose = "Restructure balance verification loan",
+            applicationDate = "2026-03-01"
+        })).Content.ReadFromJsonAsync<LoanDto>();
+        Assert.Equal(HttpStatusCode.OK, (await bhClient.PostIdempotentAsync($"/api/v1/loans/{cleanApplied!.Id}/approve")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await bhClient.PostJsonIdempotentAsync($"/api/v1/loans/{cleanApplied.Id}/release", new
+        {
+            cashBankAccountId = cashOnHand.Id,
+            releaseDate = "2026-03-01",
+            cvRef = "CV-SERV-002"
+        })).StatusCode);
+
+        // Missing Board Resolution Ref rejected (422)
+        var badRest = await bhClient.PostJsonIdempotentAsync($"/api/v1/loans/{cleanApplied.Id}/restructure", new
         {
             restructureDate = "2026-03-15",
             newTermMonths = 3,
@@ -128,7 +156,7 @@ public sealed class LendingServicingIntegrationTests(DisposablePostgresFixture p
         Assert.Equal(HttpStatusCode.UnprocessableEntity, badRest.StatusCode);
 
         // Restructure ₱10,500 remaining balance for 3 months @ 2%/mo -> exact ₱3,500 principal + ₱210 interest = ₱3,710/mo!
-        var rest1Resp = await bhClient.PostJsonIdempotentAsync($"/api/v1/loans/{applied.Id}/restructure", new
+        var rest1Resp = await bhClient.PostJsonIdempotentAsync($"/api/v1/loans/{cleanApplied.Id}/restructure", new
         {
             restructureDate = "2026-03-15",
             newTermMonths = 3,
@@ -138,8 +166,8 @@ public sealed class LendingServicingIntegrationTests(DisposablePostgresFixture p
         });
         Assert.Equal(HttpStatusCode.Created, rest1Resp.StatusCode);
 
-        // Active schedule now has 3 rows @ ₱3,500 prin + ₱210 int = ₱3,710.00/mo (NOT ₱70 interest!), old 6 rows superseded!
-        var activeSched = await bhClient.GetFromJsonAsync<List<LoanInstallmentDto>>($"/api/v1/loans/{applied.Id}/schedule?includeSuperseded=false");
+        // Active schedule now has 3 rows @ ₱3,500 prin + ₱210 int = ₱3,710.00/mo, old 6 rows superseded!
+        var activeSched = await bhClient.GetFromJsonAsync<List<LoanInstallmentDto>>($"/api/v1/loans/{cleanApplied.Id}/schedule?includeSuperseded=false");
         Assert.Equal(3, activeSched!.Count);
         Assert.All(activeSched, row =>
         {
@@ -148,12 +176,12 @@ public sealed class LendingServicingIntegrationTests(DisposablePostgresFixture p
             Assert.Equal(3_710.00m, row.PrincipalDue + row.InterestDue);
         });
 
-        var fullSched = await bhClient.GetFromJsonAsync<List<LoanInstallmentDto>>($"/api/v1/loans/{applied.Id}/schedule?includeSuperseded=true");
+        var fullSched = await bhClient.GetFromJsonAsync<List<LoanInstallmentDto>>($"/api/v1/loans/{cleanApplied.Id}/schedule?includeSuperseded=true");
         Assert.Equal(9, fullSched!.Count);
         Assert.Equal(6, fullSched.Count(r => r.IsSuperseded));
 
         // Second restructure succeeds; third restructure exceeds MaxRestructures (2) -> 422!
-        var rest2Resp = await bhClient.PostJsonIdempotentAsync($"/api/v1/loans/{applied.Id}/restructure", new
+        var rest2Resp = await bhClient.PostJsonIdempotentAsync($"/api/v1/loans/{cleanApplied.Id}/restructure", new
         {
             restructureDate = "2026-04-01",
             newTermMonths = 3,
@@ -163,7 +191,7 @@ public sealed class LendingServicingIntegrationTests(DisposablePostgresFixture p
         });
         Assert.Equal(HttpStatusCode.Created, rest2Resp.StatusCode);
 
-        var rest3Resp = await bhClient.PostJsonIdempotentAsync($"/api/v1/loans/{applied.Id}/restructure", new
+        var rest3Resp = await bhClient.PostJsonIdempotentAsync($"/api/v1/loans/{cleanApplied.Id}/restructure", new
         {
             restructureDate = "2026-04-15",
             newTermMonths = 3,

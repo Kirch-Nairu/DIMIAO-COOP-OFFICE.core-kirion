@@ -8,6 +8,7 @@ using DiCoPro.Modules.Documents.Contracts;
 using DiCoPro.Modules.Lending.Contracts;
 using DiCoPro.Modules.Membership.Contracts;
 using DiCoPro.Modules.PlatformTenancy.Contracts;
+using DiCoPro.Modules.Treasury.Contracts;
 using QuestPDF.Fluent;
 using QuestPDF.Helpers;
 using QuestPDF.Infrastructure;
@@ -23,6 +24,7 @@ public sealed class DocumentsService(
     ICapitalDepositsService capitalService,
     ILendingService lendingService,
     ICommercialPatronageService commercialService,
+    ITreasuryService treasuryService,
     IAccountingGlService accountingGl,
     IAuditPrivacyService auditService) : IDocumentsService
 {
@@ -37,10 +39,17 @@ public sealed class DocumentsService(
 
     public async Task<RenderedPdfDocument> GeneratePaymentSlipPdfAsync(PaymentSlipRequest request, CancellationToken cancellationToken)
     {
-        actorContext.RequireAuthenticated();
+        var actor = actorContext.RequireRole(
+            CooperativeRoles.Cashier, CooperativeRoles.SalesClerk, CooperativeRoles.LoanOfficer,
+            CooperativeRoles.Bookkeeper, CooperativeRoles.BranchHead, CooperativeRoles.AuditOversight, CooperativeRoles.SystemAdmin);
+
+        var tx = await ResolveAuthoritativeCashTransactionAsync(request.CashTransactionId, request.SourceEventId, expectedDirection: "RECEIPT", cancellationToken);
         var office = await tenancyService.GetOfficeProfileAsync(cancellationToken);
-        var docNo = await NextDocumentNoAsync("PS", request.BusinessDate, cancellationToken);
-        var amount = Money.Php(request.Amount).Amount;
+        var memberCode = tx.MemberId.HasValue
+            ? (await membershipService.GetMemberSummaryByIdAsync(tx.MemberId.Value, cancellationToken)).MemberCode
+            : null;
+        var docNo = await NextDocumentNoAsync("PS", tx.BusinessDate, cancellationToken);
+        var generatedAt = clock.UtcNow;
 
         var bytes = Document.Create(container =>
         {
@@ -53,32 +62,36 @@ public sealed class DocumentsService(
                 page.Content().PaddingVertical(10).Column(col =>
                 {
                     col.Spacing(6);
-                    col.Item().Text($"Payor: {request.PayorName}" + (string.IsNullOrWhiteSpace(request.MemberCode) ? "" : $" ({request.MemberCode})")).SemiBold();
-                    col.Item().Text($"Business Date: {request.BusinessDate:yyyy-MM-dd}   |   Category: {request.PaymentCategory}");
-                    col.Item().Text($"Physical BIR OR Ref: {request.PhysicalOrRef ?? "N/A"}   |   Internal Ref: {request.InternalReferenceNo ?? docNo}");
+                    col.Item().Text($"Payor: {tx.CounterpartyName}" + (string.IsNullOrWhiteSpace(memberCode) ? "" : $" ({memberCode})")).SemiBold();
+                    col.Item().Text($"Business Date: {tx.BusinessDate:yyyy-MM-dd}   |   Source Module: {tx.SourceModule}");
+                    col.Item().Text($"Physical BIR OR Ref: {tx.OrCvRef ?? "N/A"}   |   Treasury Ref: {tx.ReferenceNo}");
                     col.Item().PaddingTop(6).Border(1).BorderColor(BorderHex).Padding(8).Row(r =>
                     {
                         r.RelativeItem().Text("TOTAL AMOUNT RECEIVED").SemiBold().FontColor(PrimaryHex);
-                        r.ConstantItem(140).AlignRight().Text($"PHP {amount:N2}").Bold().FontSize(12).FontColor(PrimaryHex);
+                        r.ConstantItem(140).AlignRight().Text($"PHP {tx.Amount:N2}").Bold().FontSize(12).FontColor(PrimaryHex);
                     });
                     if (!string.IsNullOrWhiteSpace(request.Remarks))
                     {
-                        col.Item().Text($"Remarks: {request.Remarks}").FontColor(MutedHex);
+                        col.Item().Text($"Remarks: {request.Remarks.Trim()}").FontColor(MutedHex);
                     }
                 });
-                page.Footer().Element(c => ComposePrivacyFooter(c, docNo));
+                page.Footer().Element(c => ComposePrivacyFooter(c, docNo, actor, generatedAt));
             });
         }).GeneratePdf();
 
-        return await RecordAndReturnPdfAsync("PAYMENT_SLIP", docNo, $"{docNo}.pdf", request.MemberId, request.InternalReferenceNo ?? docNo, request.PhysicalOrRef, bytes, cancellationToken);
+        return await RecordAndReturnPdfAsync("PAYMENT_SLIP", docNo, $"{docNo}.pdf", tx.MemberId, tx.Id.ToString(), tx.OrCvRef ?? tx.ReferenceNo, bytes, logPiiExport: false, cancellationToken);
     }
 
     public async Task<RenderedPdfDocument> GenerateCashVoucherPdfAsync(CashVoucherRequest request, CancellationToken cancellationToken)
     {
-        actorContext.RequireAuthenticated();
+        var actor = actorContext.RequireRole(
+            CooperativeRoles.Cashier, CooperativeRoles.LoanOfficer,
+            CooperativeRoles.Bookkeeper, CooperativeRoles.BranchHead, CooperativeRoles.AuditOversight, CooperativeRoles.SystemAdmin);
+
+        var tx = await ResolveAuthoritativeCashTransactionAsync(request.CashTransactionId, request.SourceEventId, expectedDirection: "DISBURSEMENT", cancellationToken);
         var office = await tenancyService.GetOfficeProfileAsync(cancellationToken);
-        var docNo = await NextDocumentNoAsync("CV", request.BusinessDate, cancellationToken);
-        var amount = Money.Php(request.Amount).Amount;
+        var docNo = await NextDocumentNoAsync("CV", tx.BusinessDate, cancellationToken);
+        var generatedAt = clock.UtcNow;
 
         var bytes = Document.Create(container =>
         {
@@ -91,30 +104,34 @@ public sealed class DocumentsService(
                 page.Content().PaddingVertical(10).Column(col =>
                 {
                     col.Spacing(6);
-                    col.Item().Text($"Payee: {request.PayeeName}").SemiBold();
-                    col.Item().Text($"Date: {request.BusinessDate:yyyy-MM-dd}   |   Physical CV Ref: {request.PhysicalCvRef ?? "N/A"}");
-                    col.Item().Text($"Particulars: {request.Description}");
+                    col.Item().Text($"Payee: {tx.CounterpartyName}").SemiBold();
+                    col.Item().Text($"Date: {tx.BusinessDate:yyyy-MM-dd}   |   Physical CV Ref: {tx.OrCvRef ?? "N/A"}   |   Treasury Ref: {tx.ReferenceNo}");
+                    col.Item().Text($"Particulars: {(string.IsNullOrWhiteSpace(request.DescriptionOverride) ? $"{tx.SourceModule} disbursement ({tx.SourceEventId})" : request.DescriptionOverride.Trim())}");
                     col.Item().PaddingTop(6).Border(1).BorderColor(BorderHex).Padding(8).Row(r =>
                     {
                         r.RelativeItem().Text("AMOUNT DISBURSED").SemiBold().FontColor(PrimaryHex);
-                        r.ConstantItem(140).AlignRight().Text($"PHP {amount:N2}").Bold().FontSize(12).FontColor(PrimaryHex);
+                        r.ConstantItem(140).AlignRight().Text($"PHP {tx.Amount:N2}").Bold().FontSize(12).FontColor(PrimaryHex);
                     });
                 });
-                page.Footer().Element(c => ComposePrivacyFooter(c, docNo));
+                page.Footer().Element(c => ComposePrivacyFooter(c, docNo, actor, generatedAt));
             });
         }).GeneratePdf();
 
-        return await RecordAndReturnPdfAsync("CASH_VOUCHER", docNo, $"{docNo}.pdf", null, request.InternalReferenceNo ?? docNo, request.PhysicalCvRef, bytes, cancellationToken);
+        return await RecordAndReturnPdfAsync("CASH_VOUCHER", docNo, $"{docNo}.pdf", tx.MemberId, tx.Id.ToString(), tx.OrCvRef ?? tx.ReferenceNo, bytes, logPiiExport: false, cancellationToken);
     }
 
     public async Task<RenderedPdfDocument> GenerateLoanDisclosurePdfAsync(Guid loanId, CancellationToken cancellationToken)
     {
-        actorContext.RequireAuthenticated();
+        var actor = actorContext.RequireRole(
+            CooperativeRoles.LoanOfficer, CooperativeRoles.Bookkeeper,
+            CooperativeRoles.BranchHead, CooperativeRoles.AuditOversight, CooperativeRoles.SystemAdmin);
+
         var office = await tenancyService.GetOfficeProfileAsync(cancellationToken);
         var loan = await lendingService.GetLoanByIdAsync(loanId, cancellationToken);
         var member = await membershipService.GetMemberSummaryByIdAsync(loan.MemberId, cancellationToken);
         var schedule = await lendingService.GetLoanScheduleAsync(loanId, includeSuperseded: false, cancellationToken);
         var docNo = await NextDocumentNoAsync("LD", clock.BusinessDate, cancellationToken);
+        var generatedAt = clock.UtcNow;
 
         var bytes = Document.Create(container =>
         {
@@ -129,7 +146,7 @@ public sealed class DocumentsService(
                     col.Spacing(8);
                     col.Item().Text($"Borrower: {member.FullName} ({member.MemberCode})").SemiBold();
                     col.Item().Text($"Loan No: {loan.LoanNo}   |   Product: {loan.ProductCode} ({loan.InterestMethod})   |   Status: {loan.Status}");
-                    col.Item().Text($"Principal: PHP {loan.PrincipalAmount:N2}   |   Service Charge: PHP {loan.ServiceChargeAmount:N2}   |   Savings Retention: PHP {loan.SavingsRetentionAmount:N2}   |   Net Proceeds: PHP {loan.NetProceedsAmount:N2}").SemiBold();
+                    col.Item().Text($"Principal: PHP {loan.PrincipalAmount:N2}   |   Service Charge: PHP {loan.ServiceChargeAmount:N2}   |   Savings Retention: PHP {loan.SavingsRetentionAmount:N2}   |   CBU Retention: PHP {loan.CbuRetentionAmount:N2}   |   Net Proceeds: PHP {loan.NetProceedsAmount:N2}").SemiBold();
 
                     col.Item().Table(table =>
                     {
@@ -159,16 +176,19 @@ public sealed class DocumentsService(
                         }
                     });
                 });
-                page.Footer().Element(c => ComposePrivacyFooter(c, docNo));
+                page.Footer().Element(c => ComposePrivacyFooter(c, docNo, actor, generatedAt));
             });
         }).GeneratePdf();
 
-        return await RecordAndReturnPdfAsync("LOAN_DISCLOSURE", docNo, $"{loan.LoanNo}-disclosure.pdf", loan.MemberId, loan.Id.ToString(), loan.LoanNo, bytes, cancellationToken);
+        return await RecordAndReturnPdfAsync("LOAN_DISCLOSURE", docNo, $"{loan.LoanNo}-disclosure.pdf", loan.MemberId, loan.Id.ToString(), loan.LoanNo, bytes, logPiiExport: true, cancellationToken);
     }
 
     public async Task<RenderedPdfDocument> GenerateMemberSoaPdfAsync(Guid memberId, CancellationToken cancellationToken)
     {
-        actorContext.RequireAuthenticated();
+        var actor = actorContext.RequireRole(
+            CooperativeRoles.LoanOfficer, CooperativeRoles.Bookkeeper,
+            CooperativeRoles.BranchHead, CooperativeRoles.AuditOversight, CooperativeRoles.SystemAdmin);
+
         var office = await tenancyService.GetOfficeProfileAsync(cancellationToken);
         var member = await membershipService.GetMemberSummaryByIdAsync(memberId, cancellationToken);
         var cbu = await capitalService.GetMemberBalanceAsync(memberId, CapitalAccountTypes.Cbu, cancellationToken);
@@ -177,6 +197,7 @@ public sealed class DocumentsService(
         var openTradeAr = await commercialService.GetMemberOpenTradeArAsync(memberId, cancellationToken);
         var totalLoanPrincipal = loans.Where(l => l.Status is LoanStatuses.Active or LoanStatuses.PastDue or LoanStatuses.Restructured).Sum(l => l.RemainingPrincipal);
         var docNo = await NextDocumentNoAsync("SOA", clock.BusinessDate, cancellationToken);
+        var generatedAt = clock.UtcNow;
 
         var bytes = Document.Create(container =>
         {
@@ -200,19 +221,23 @@ public sealed class DocumentsService(
                         box.Item().Text($"Open Commercial Trade AR Balance: PHP {openTradeAr:N2}");
                     });
                 });
-                page.Footer().Element(c => ComposePrivacyFooter(c, docNo));
+                page.Footer().Element(c => ComposePrivacyFooter(c, docNo, actor, generatedAt));
             });
         }).GeneratePdf();
 
-        return await RecordAndReturnPdfAsync("MEMBER_SOA", docNo, $"{member.MemberCode}-soa.pdf", memberId, memberId.ToString(), member.MemberCode, bytes, cancellationToken);
+        return await RecordAndReturnPdfAsync("MEMBER_SOA", docNo, $"{member.MemberCode}-soa.pdf", memberId, memberId.ToString(), member.MemberCode, bytes, logPiiExport: true, cancellationToken);
     }
 
     public async Task<RenderedPdfDocument> GenerateTrialBalancePdfAsync(CancellationToken cancellationToken)
     {
-        actorContext.RequireAuthenticated();
+        var actor = actorContext.RequireRole(
+            CooperativeRoles.Bookkeeper, CooperativeRoles.BranchHead,
+            CooperativeRoles.AuditOversight, CooperativeRoles.SystemAdmin);
+
         var office = await tenancyService.GetOfficeProfileAsync(cancellationToken);
         var tb = await accountingGl.GetTrialBalanceAsync(cancellationToken);
         var docNo = await NextDocumentNoAsync("TB", tb.AsOfBusinessDate, cancellationToken);
+        var generatedAt = clock.UtcNow;
 
         var bytes = Document.Create(container =>
         {
@@ -251,11 +276,46 @@ public sealed class DocumentsService(
                         }
                     });
                 });
-                page.Footer().Element(c => ComposePrivacyFooter(c, docNo));
+                page.Footer().Element(c => ComposePrivacyFooter(c, docNo, actor, generatedAt));
             });
         }).GeneratePdf();
 
-        return await RecordAndReturnPdfAsync("TRIAL_BALANCE", docNo, $"trial-balance-{tb.AsOfBusinessDate:yyyyMMdd}.pdf", null, tb.AsOfBusinessDate.ToString("yyyy-MM-dd"), docNo, bytes, cancellationToken);
+        return await RecordAndReturnPdfAsync("TRIAL_BALANCE", docNo, $"trial-balance-{tb.AsOfBusinessDate:yyyyMMdd}.pdf", null, tb.AsOfBusinessDate.ToString("yyyy-MM-dd"), docNo, bytes, logPiiExport: false, cancellationToken);
+    }
+
+    private async Task<CashTransactionDto> ResolveAuthoritativeCashTransactionAsync(
+        Guid? cashTransactionId,
+        string? sourceEventId,
+        string expectedDirection,
+        CancellationToken cancellationToken)
+    {
+        CashTransactionDto? tx;
+        if (cashTransactionId.HasValue)
+        {
+            tx = await treasuryService.GetTransactionByIdAsync(cashTransactionId.Value, cancellationToken);
+        }
+        else if (!string.IsNullOrWhiteSpace(sourceEventId))
+        {
+            tx = await treasuryService.FindTransactionBySourceEventIdAsync(sourceEventId.Trim(), cancellationToken);
+        }
+        else
+        {
+            throw new DomainRuleException("TRANSACTION_REFERENCE_REQUIRED", "Specify a persisted CashTransactionId or SourceEventId to render an official receipt or voucher.");
+        }
+
+        if (tx is null)
+        {
+            throw new NotFoundDomainException($"Authoritative treasury transaction was not found for '{sourceEventId}'.");
+        }
+
+        if (!string.Equals(tx.Direction, expectedDirection, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new DomainRuleException(
+                "TRANSACTION_DIRECTION_MISMATCH",
+                $"Transaction '{tx.ReferenceNo}' has direction '{tx.Direction}', expected '{expectedDirection}'.");
+        }
+
+        return tx;
     }
 
     private static void ComposeHeader(IContainer container, OfficeProfileDto office, string title, string docNo)
@@ -275,12 +335,12 @@ public sealed class DocumentsService(
         });
     }
 
-    private static void ComposePrivacyFooter(IContainer container, string docNo)
+    private static void ComposePrivacyFooter(IContainer container, string docNo, AuthenticatedActor actor, DateTimeOffset generatedAtUtc)
     {
         container.BorderTop(0.5f).BorderColor(BorderHex).PaddingTop(4).Row(r =>
         {
-            r.RelativeItem().Text("CONFIDENTIAL — RA 10173 Data Privacy Act Notice: Authorized Cooperative Official Copy Only.").FontSize(7).FontColor(MutedHex);
-            r.ConstantItem(100).AlignRight().Text(docNo).FontSize(7).FontColor(MutedHex);
+            r.RelativeItem().Text($"Generated by {actor.Username} ({actor.Role}) at {generatedAtUtc:yyyy-MM-dd HH:mm:ss} UTC | CONFIDENTIAL — RA 10173").FontSize(6.8f).FontColor(MutedHex);
+            r.ConstantItem(95).AlignRight().Text(docNo).FontSize(7).FontColor(MutedHex);
         });
     }
 
@@ -302,6 +362,7 @@ public sealed class DocumentsService(
         string entityId,
         string? serialRef,
         byte[] pdfBytes,
+        bool logPiiExport,
         CancellationToken cancellationToken)
     {
         var actor = actorContext.RequireAuthenticated();
@@ -331,6 +392,14 @@ public sealed class DocumentsService(
                 cmd.Parameters.AddWithValue("uid", actor.UserId);
                 cmd.Parameters.AddWithValue("now", now);
                 await cmd.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            if (logPiiExport && memberId.HasValue)
+            {
+                await auditService.WritePiiAccessAsync(new WritePiiAccessCommand(
+                    $"PDF_EXPORT_{docType}",
+                    memberId.Value,
+                    $"Official cooperative PDF generated ({docNo})"), cancellationToken);
             }
 
             await auditService.WriteAuditEventAsync(new WriteAuditEventCommand(

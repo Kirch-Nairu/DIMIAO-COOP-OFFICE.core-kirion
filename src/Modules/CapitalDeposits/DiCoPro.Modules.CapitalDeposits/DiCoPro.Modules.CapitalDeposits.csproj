@@ -13,6 +13,7 @@
     <ProjectReference Include="..\..\Membership\DiCoPro.Modules.Membership.Contracts\DiCoPro.Modules.Membership.Contracts.csproj" />
     <ProjectReference Include="..\..\Treasury\DiCoPro.Modules.Treasury.Contracts\DiCoPro.Modules.Treasury.Contracts.csproj" />
     <ProjectReference Include="..\..\AccountingGl\DiCoPro.Modules.AccountingGl.Contracts\DiCoPro.Modules.AccountingGl.Contracts.csproj" />
+    <ProjectReference Include="..\..\Documents\DiCoPro.Modules.Documents.Contracts\DiCoPro.Modules.Documents.Contracts.csproj" />
     <ProjectReference Include="..\..\AuditPrivacy\DiCoPro.Modules.AuditPrivacy.Contracts\DiCoPro.Modules.AuditPrivacy.Contracts.csproj" />
   </ItemGroup>
 </Project>

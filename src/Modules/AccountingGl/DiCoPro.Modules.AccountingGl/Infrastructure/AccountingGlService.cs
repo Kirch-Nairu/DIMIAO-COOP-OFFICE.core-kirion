@@ -143,7 +143,14 @@ public sealed class AccountingGlService(
         return ReadAccount(reader);
     }
 
-    public async Task<JournalEntryDto> PostOperationalEntryInActiveTxAsync(PostJournalCommand command, CancellationToken cancellationToken)
+    public Task<JournalEntryDto> PostOperationalEntryInActiveTxAsync(PostJournalCommand command, CancellationToken cancellationToken) =>
+        InsertJournalInActiveTxAsync(command, forceDraft: false, reversesJournalId: null, cancellationToken);
+
+    private async Task<JournalEntryDto> InsertJournalInActiveTxAsync(
+        PostJournalCommand command,
+        bool forceDraft,
+        Guid? reversesJournalId,
+        CancellationToken cancellationToken)
     {
         var actor = actorContext.RequireAuthenticated();
         var (totalDr, totalCr) = CoaPresetCatalog.ValidateBalancedLines(command.Lines);
@@ -172,8 +179,8 @@ public sealed class AccountingGlService(
             resolvedLines.Add((account.Id, Money.Php(line.Debit).Amount, Money.Php(line.Credit).Amount, line.MemberId, line.LoanId, line.Memo));
         }
 
-        var status = "POSTED";
-        if (!command.ForcePosted && command.AllowDraftStagingByPolicy)
+        var status = forceDraft ? "DRAFT" : "POSTED";
+        if (!forceDraft && !command.ForcePosted && command.AllowDraftStagingByPolicy)
         {
             var toggles = await policyService.GetOperatingTogglesAsync(cancellationToken);
             if (toggles.StageOperationalJournalsAsDraft)
@@ -195,7 +202,7 @@ public sealed class AccountingGlService(
                      status, reverses_journal_entry_id, prepared_by_user_id, approved_by_user_id, recorded_at_utc, posted_at_utc)
                 VALUES
                     (@id, @vno, @bdate, @desc, @smod, @stype, @seid,
-                     'DRAFT', NULL, @prep, @appr, @now, NULL);
+                     'DRAFT', @revid, @prep, @appr, @now, NULL);
                 """;
             hdrCmd.Parameters.AddWithValue("id", jvId);
             hdrCmd.Parameters.AddWithValue("vno", voucherNo);
@@ -204,6 +211,7 @@ public sealed class AccountingGlService(
             hdrCmd.Parameters.AddWithValue("smod", command.SourceModule);
             hdrCmd.Parameters.AddWithValue("stype", command.SourceEventType);
             hdrCmd.Parameters.AddWithValue("seid", command.SourceEventId);
+            hdrCmd.Parameters.AddWithValue("revid", (object?)reversesJournalId ?? DBNull.Value);
             hdrCmd.Parameters.AddWithValue("prep", actor.UserId);
             hdrCmd.Parameters.AddWithValue("appr", status == "POSTED" ? actor.UserId : DBNull.Value);
             hdrCmd.Parameters.AddWithValue("now", now);
@@ -246,7 +254,7 @@ public sealed class AccountingGlService(
         }
 
         return new JournalEntryDto(jvId, voucherNo, command.BusinessDate, command.Description.Trim(),
-            command.SourceModule, command.SourceEventType, command.SourceEventId, status, null, totalDr, totalCr, now, postedAt);
+            command.SourceModule, command.SourceEventType, command.SourceEventId, status, reversesJournalId, totalDr, totalCr, now, postedAt);
     }
 
     public async Task<JournalEntryDto> CreateManualDraftJournalAsync(
@@ -262,7 +270,7 @@ public sealed class AccountingGlService(
         await unitOfWork.BeginTransactionAsync(cancellationToken);
         try
         {
-            var entry = await PostOperationalEntryInActiveTxAsync(new PostJournalCommand(
+            var entry = await InsertJournalInActiveTxAsync(new PostJournalCommand(
                 businessDate,
                 description,
                 "AccountingGl",
@@ -270,18 +278,7 @@ public sealed class AccountingGlService(
                 Guid.NewGuid().ToString(),
                 lines,
                 ForcePosted: false,
-                AllowDraftStagingByPolicy: false), cancellationToken);
-
-            // Force manual JVs into DRAFT until reviewed/posted by second approver
-            if (entry.Status == "POSTED")
-            {
-                await using var draftCmd = unitOfWork.Connection.CreateCommand();
-                draftCmd.Transaction = unitOfWork.CurrentTransaction;
-                draftCmd.CommandText = "UPDATE accounting.journal_entries SET status = 'DRAFT', posted_at_utc = NULL, approved_by_user_id = NULL WHERE id = @id;";
-                draftCmd.Parameters.AddWithValue("id", entry.Id);
-                await draftCmd.ExecuteNonQueryAsync(cancellationToken);
-                entry = entry with { Status = "DRAFT", PostedAtUtc = null };
-            }
+                AllowDraftStagingByPolicy: false), forceDraft: true, reversesJournalId: null, cancellationToken);
 
             await auditService.WriteAuditEventAsync(new WriteAuditEventCommand(
                 "AccountingGl",
@@ -321,17 +318,35 @@ public sealed class AccountingGlService(
             }
 
             var now = clock.UtcNow;
-            await using var postCmd = unitOfWork.Connection.CreateCommand();
-            postCmd.Transaction = unitOfWork.CurrentTransaction;
-            postCmd.CommandText = """
-                UPDATE accounting.journal_entries
-                SET status = 'POSTED', approved_by_user_id = @appr, posted_at_utc = @now
-                WHERE id = @id;
-                """;
-            postCmd.Parameters.AddWithValue("appr", approver.UserId);
-            postCmd.Parameters.AddWithValue("now", now);
-            postCmd.Parameters.AddWithValue("id", journalId);
-            await postCmd.ExecuteNonQueryAsync(cancellationToken);
+            await using (var postCmd = unitOfWork.Connection.CreateCommand())
+            {
+                postCmd.Transaction = unitOfWork.CurrentTransaction;
+                postCmd.CommandText = """
+                    UPDATE accounting.journal_entries
+                    SET status = 'POSTED', approved_by_user_id = @appr, posted_at_utc = @now
+                    WHERE id = @id;
+                    """;
+                postCmd.Parameters.AddWithValue("appr", approver.UserId);
+                postCmd.Parameters.AddWithValue("now", now);
+                postCmd.Parameters.AddWithValue("id", journalId);
+                await postCmd.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            // If this draft is a manual reversal, atomically mark the reversed original journal as REVERSED upon approval!
+            if (entry.ReversesJournalEntryId.HasValue)
+            {
+                var (orig, _) = await GetJournalForUpdateAsync(entry.ReversesJournalEntryId.Value, cancellationToken);
+                if (orig.Status != "POSTED")
+                {
+                    throw new DomainRuleException("ORIGINAL_ALREADY_REVERSED", $"Target journal '{orig.VoucherNo}' is already '{orig.Status}'.");
+                }
+
+                await using var markOrigCmd = unitOfWork.Connection.CreateCommand();
+                markOrigCmd.Transaction = unitOfWork.CurrentTransaction;
+                markOrigCmd.CommandText = "UPDATE accounting.journal_entries SET status = 'REVERSED' WHERE id = @orig;";
+                markOrigCmd.Parameters.AddWithValue("orig", orig.Id);
+                await markOrigCmd.ExecuteNonQueryAsync(cancellationToken);
+            }
 
             var updated = entry with { Status = "POSTED", PostedAtUtc = now };
             await auditService.WriteAuditEventAsync(new WriteAuditEventCommand(
@@ -371,6 +386,13 @@ public sealed class AccountingGlService(
                 throw new DomainRuleException("ONLY_POSTED_REVERSIBLE", $"Journal '{original.VoucherNo}' is '{original.Status}' and cannot be reversed.");
             }
 
+            if (!string.Equals(original.SourceModule, "AccountingGl", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new DomainRuleException(
+                    "SUBLEDGER_REVERSAL_BLOCKED",
+                    $"Journal '{original.VoucherNo}' originates from subledger module '{original.SourceModule}' and cannot be reversed directly in GL without breaking subledger parity.");
+            }
+
             var mirrorLines = new List<JournalLineInput>();
             await using (var lineCmd = unitOfWork.Connection.CreateCommand())
             {
@@ -383,51 +405,35 @@ public sealed class AccountingGlService(
                     mirrorLines.Add(new JournalLineInput(
                         reader.GetGuid(0),
                         null,
-                        reader.GetDecimal(4), // flip credit -> debit
-                        reader.GetDecimal(3), // flip debit -> credit
+                        reader.GetDecimal(4),
+                        reader.GetDecimal(3),
                         reader.IsDBNull(1) ? null : reader.GetGuid(1),
                         reader.IsDBNull(2) ? null : reader.GetGuid(2),
                         $"Reversal of {original.VoucherNo}"));
                 }
             }
 
-            var reversal = await PostOperationalEntryInActiveTxAsync(new PostJournalCommand(
+            // Stage manual reversal as DRAFT requiring maker-checker PostDraftJournalAsync approval!
+            var reversalDraft = await InsertJournalInActiveTxAsync(new PostJournalCommand(
                 clock.BusinessDate,
                 $"REVERSAL of {original.VoucherNo}: {reason.Trim()}",
                 "AccountingGl",
                 "JournalReversal",
                 $"REV-{original.Id}",
                 mirrorLines,
-                ForcePosted: true,
-                AllowDraftStagingByPolicy: false), cancellationToken);
-
-            await using (var linkCmd = unitOfWork.Connection.CreateCommand())
-            {
-                linkCmd.Transaction = unitOfWork.CurrentTransaction;
-                linkCmd.CommandText = "UPDATE accounting.journal_entries SET reverses_journal_entry_id = @orig WHERE id = @rev;";
-                linkCmd.Parameters.AddWithValue("orig", original.Id);
-                linkCmd.Parameters.AddWithValue("rev", reversal.Id);
-                await linkCmd.ExecuteNonQueryAsync(cancellationToken);
-            }
-
-            await using (var markOrigCmd = unitOfWork.Connection.CreateCommand())
-            {
-                markOrigCmd.Transaction = unitOfWork.CurrentTransaction;
-                markOrigCmd.CommandText = "UPDATE accounting.journal_entries SET status = 'REVERSED' WHERE id = @orig;";
-                markOrigCmd.Parameters.AddWithValue("orig", original.Id);
-                await markOrigCmd.ExecuteNonQueryAsync(cancellationToken);
-            }
+                ForcePosted: false,
+                AllowDraftStagingByPolicy: false), forceDraft: true, reversesJournalId: original.Id, cancellationToken);
 
             await auditService.WriteAuditEventAsync(new WriteAuditEventCommand(
                 "AccountingGl",
-                "ReverseJournal",
+                "DraftJournalReversal",
                 "JournalEntry",
-                reversal.Id.ToString(),
-                $"Reversed {original.VoucherNo} via {reversal.VoucherNo} ({actor.Username}): {reason.Trim()}",
-                ReferenceNo: reversal.VoucherNo), cancellationToken);
+                reversalDraft.Id.ToString(),
+                $"Prepared reversal draft {reversalDraft.VoucherNo} for {original.VoucherNo} ({actor.Username}): {reason.Trim()}",
+                ReferenceNo: reversalDraft.VoucherNo), cancellationToken);
 
             await unitOfWork.CommitAsync(cancellationToken);
-            return reversal with { ReversesJournalEntryId = original.Id };
+            return reversalDraft;
         }
         catch
         {
@@ -441,11 +447,14 @@ public sealed class AccountingGlService(
         await unitOfWork.OpenAsync(cancellationToken);
         await using var cmd = unitOfWork.Connection.CreateCommand();
         cmd.Transaction = unitOfWork.CurrentTransaction;
+        // CRITICAL: Filter CASE WHEN j.status IN ('POSTED','REVERSED') so DRAFT journal lines are NEVER included in GL parity!
         cmd.CommandText = """
-            SELECT a.normal_balance, COALESCE(SUM(l.debit), 0), COALESCE(SUM(l.credit), 0)
+            SELECT a.normal_balance,
+                   COALESCE(SUM(CASE WHEN j.status IN ('POSTED', 'REVERSED') THEN l.debit ELSE 0 END), 0),
+                   COALESCE(SUM(CASE WHEN j.status IN ('POSTED', 'REVERSED') THEN l.credit ELSE 0 END), 0)
             FROM accounting.chart_of_accounts a
             LEFT JOIN accounting.journal_lines l ON l.account_id = a.id
-            LEFT JOIN accounting.journal_entries j ON j.id = l.journal_entry_id AND j.status IN ('POSTED', 'REVERSED')
+            LEFT JOIN accounting.journal_entries j ON j.id = l.journal_entry_id
             WHERE a.system_role = @role
             GROUP BY a.normal_balance;
             """;
@@ -640,5 +649,24 @@ public sealed class SubledgerParityReportService(
             tb.TrialBalanceDifference,
             checks.All(c => c.IsReconciled),
             checks);
+    }
+}
+
+public sealed class ChartOfAccountsRoleLookup(IUnitOfWork unitOfWork) : IChartOfAccountsRoleLookup
+{
+    public async Task<IReadOnlySet<string>> GetActiveSystemRolesAsync(CancellationToken cancellationToken)
+    {
+        await unitOfWork.OpenAsync(cancellationToken);
+        await using var cmd = unitOfWork.Connection.CreateCommand();
+        cmd.Transaction = unitOfWork.CurrentTransaction;
+        cmd.CommandText = "SELECT system_role FROM accounting.chart_of_accounts WHERE is_active = TRUE AND system_role IS NOT NULL;";
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            set.Add(reader.GetString(0));
+        }
+
+        return set;
     }
 }

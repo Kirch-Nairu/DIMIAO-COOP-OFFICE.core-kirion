@@ -22,24 +22,22 @@ public sealed record RenderedPdfDocument(
     string Sha256Hash,
     byte[] PdfBytes);
 
+/// <summary>
+/// DB-bound Payment Slip request. Lookups resolve authoritative payor, date, amount, and BIR OR directly
+/// from persisted treasury.cash_transactions (preventing client-forged receipts).
+/// </summary>
 public sealed record PaymentSlipRequest(
-    Guid? MemberId,
-    string PayorName,
-    string? MemberCode,
-    DateOnly BusinessDate,
-    string PaymentCategory,
-    decimal Amount,
-    string? PhysicalOrRef,
-    string? InternalReferenceNo,
-    string? Remarks);
+    Guid? CashTransactionId = null,
+    string? SourceEventId = null,
+    string? Remarks = null);
 
+/// <summary>
+/// DB-bound Cash Disbursement Voucher request bound to a persisted DISBURSEMENT row.
+/// </summary>
 public sealed record CashVoucherRequest(
-    string PayeeName,
-    DateOnly BusinessDate,
-    decimal Amount,
-    string Description,
-    string? PhysicalCvRef,
-    string? InternalReferenceNo);
+    Guid? CashTransactionId = null,
+    string? SourceEventId = null,
+    string? DescriptionOverride = null);
 
 public interface IPhysicalSerialRegistryService
 {

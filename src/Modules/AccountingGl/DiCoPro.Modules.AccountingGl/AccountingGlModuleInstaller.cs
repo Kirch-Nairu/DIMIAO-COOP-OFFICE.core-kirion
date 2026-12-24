@@ -21,6 +21,7 @@ public sealed class AccountingGlModuleInstaller : IModuleInstaller
         services.AddScoped<AccountingGlService>();
         services.AddScoped<IAccountingGlService>(sp => sp.GetRequiredService<AccountingGlService>());
         services.AddScoped<ISubledgerParityReportService, SubledgerParityReportService>();
+        services.AddScoped<IChartOfAccountsRoleLookup, ChartOfAccountsRoleLookup>();
     }
 
     public void MapEndpoints(IEndpointRouteBuilder endpoints)
@@ -103,6 +104,9 @@ public sealed class AccountingGlModuleInstaller : IModuleInstaller
 
             CREATE INDEX IF NOT EXISTS ix_journal_lines_entry ON accounting.journal_lines (journal_entry_id);
             CREATE INDEX IF NOT EXISTS ix_journal_lines_account ON accounting.journal_lines (account_id);
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_journal_source_event_active
+                ON accounting.journal_entries (source_module, source_event_type, source_event_id)
+                WHERE status <> 'REVERSED';
 
             CREATE OR REPLACE FUNCTION accounting.enforce_balanced_posted_journal()
             RETURNS TRIGGER AS $$
@@ -110,6 +114,11 @@ public sealed class AccountingGlModuleInstaller : IModuleInstaller
                 total_dr NUMERIC(14,2);
                 total_cr NUMERIC(14,2);
             BEGIN
+                IF TG_OP = 'UPDATE' AND OLD.status IN ('POSTED', 'REVERSED') AND NEW.status = 'DRAFT' THEN
+                    RAISE EXCEPTION 'Journal % cannot revert from % to DRAFT', NEW.voucher_no, OLD.status
+                        USING ERRCODE = '23514';
+                END IF;
+
                 IF NEW.status = 'POSTED' THEN
                     SELECT COALESCE(SUM(debit), 0), COALESCE(SUM(credit), 0)
                     INTO total_dr, total_cr
@@ -127,9 +136,29 @@ public sealed class AccountingGlModuleInstaller : IModuleInstaller
 
             DROP TRIGGER IF EXISTS trg_enforce_balanced_posted_journal ON accounting.journal_entries;
             CREATE TRIGGER trg_enforce_balanced_posted_journal
-                BEFORE UPDATE OF status ON accounting.journal_entries
+                BEFORE INSERT OR UPDATE OF status ON accounting.journal_entries
                 FOR EACH ROW
                 EXECUTE FUNCTION accounting.enforce_balanced_posted_journal();
+
+            CREATE OR REPLACE FUNCTION accounting.enforce_draft_only_line_insert()
+            RETURNS TRIGGER AS $$
+            DECLARE
+                parent_status TEXT;
+            BEGIN
+                SELECT status INTO parent_status FROM accounting.journal_entries WHERE id = NEW.journal_entry_id;
+                IF parent_status IS NULL OR parent_status <> 'DRAFT' THEN
+                    RAISE EXCEPTION 'Cannot insert journal lines into non-DRAFT journal % (status=%)', NEW.journal_entry_id, COALESCE(parent_status, 'MISSING')
+                        USING ERRCODE = '23514';
+                END IF;
+                RETURN NEW;
+            END;
+            $$ LANGUAGE plpgsql;
+
+            DROP TRIGGER IF EXISTS trg_enforce_draft_only_line_insert ON accounting.journal_lines;
+            CREATE TRIGGER trg_enforce_draft_only_line_insert
+                BEFORE INSERT ON accounting.journal_lines
+                FOR EACH ROW
+                EXECUTE FUNCTION accounting.enforce_draft_only_line_insert();
 
             GRANT USAGE ON SCHEMA accounting TO "{appRoleName}";
             GRANT USAGE, SELECT ON SEQUENCE accounting.jv_voucher_seq TO "{appRoleName}";

@@ -394,16 +394,22 @@ public sealed class CutOffMigrationService(
         var cashBanks = new List<ParsedCashBankRow>();
 
         var seenMemberCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenBalanceMemberCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var seenLoanNos = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenCashAccountCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        // 1. Members CSV (15 exact columns; catches column shifts!)
+        var existingTreasuryCodes = (await treasuryService.ListCashBankAccountsAsync(cancellationToken))
+            .Select(a => a.AccountCode)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        // 1. Members CSV (15 exact columns; RFC-4180 quoted-comma aware; catches column shifts!)
         var memberLines = SplitCsvLines(payload.MembersCsv);
         for (var i = 1; i < memberLines.Count; i++)
         {
-            var cols = memberLines[i].Split(',');
-            if (cols.Length != 15)
+            var cols = ParseRfc4180CsvRow(memberLines[i]);
+            if (cols.Count != 15)
             {
-                errors.Add(new MigrationValidationError("members", i + 1, "columns", $"Column shift detected: expected 15 columns, got {cols.Length}."));
+                errors.Add(new MigrationValidationError("members", i + 1, "columns", $"Column shift detected: expected 15 columns, got {cols.Count}."));
                 continue;
             }
 
@@ -463,18 +469,36 @@ public sealed class CutOffMigrationService(
                 FarmAreaHectares: farmArea));
         }
 
-        // 2. Opening Balances CSV (7 exact columns; catches column shifts & non-numeric text!)
+        // 2. Opening Balances CSV (7 exact columns; validates cross-file member existence, duplicate balances, and DB loan_no!)
         var balLines = SplitCsvLines(payload.OpeningBalancesCsv);
         for (var i = 1; i < balLines.Count; i++)
         {
-            var cols = balLines[i].Split(',');
-            if (cols.Length != 7)
+            var cols = ParseRfc4180CsvRow(balLines[i]);
+            if (cols.Count != 7)
             {
-                errors.Add(new MigrationValidationError("opening-balances", i + 1, "columns", $"Column shift detected: expected 7 columns, got {cols.Length}."));
+                errors.Add(new MigrationValidationError("opening-balances", i + 1, "columns", $"Column shift detected: expected 7 columns, got {cols.Count}."));
                 continue;
             }
 
             var code = cols[0].Trim().ToUpperInvariant();
+            if (string.IsNullOrWhiteSpace(code))
+            {
+                errors.Add(new MigrationValidationError("opening-balances", i + 1, "member_code", "Member code is required."));
+                continue;
+            }
+
+            if (!seenBalanceMemberCodes.Add(code))
+            {
+                errors.Add(new MigrationValidationError("opening-balances", i + 1, "member_code", $"Duplicate opening balance row for member '{code}'."));
+                continue;
+            }
+
+            if (!seenMemberCodes.Contains(code) && await membershipService.FindMemberSummaryByCodeAsync(code, cancellationToken) is null)
+            {
+                errors.Add(new MigrationValidationError("opening-balances", i + 1, "member_code", $"Member code '{code}' was not found in members CSV or existing registry."));
+                continue;
+            }
+
             if (!decimal.TryParse(cols[1].Trim(), NumberStyles.Number, CultureInfo.InvariantCulture, out var cbu) || cbu < 0m)
             {
                 errors.Add(new MigrationValidationError("opening-balances", i + 1, "cbu_balance", $"Invalid numeric cbu_balance '{cols[1]}'."));
@@ -487,7 +511,7 @@ public sealed class CutOffMigrationService(
                 continue;
             }
 
-            var loanNo = cols[3].Trim();
+            var loanNo = cols[3].Trim().ToUpperInvariant();
             var prodCode = string.IsNullOrWhiteSpace(cols[4]) ? "REGULAR_LOAN" : cols[4].Trim().ToUpperInvariant();
             if (!decimal.TryParse(string.IsNullOrWhiteSpace(cols[5]) ? "0" : cols[5].Trim(), NumberStyles.Number, CultureInfo.InvariantCulture, out var loanPrin) || loanPrin < 0m)
             {
@@ -509,20 +533,39 @@ public sealed class CutOffMigrationService(
                     continue;
                 }
 
+                if (await lendingService.LoanNumberExistsAsync(loanNo, cancellationToken))
+                {
+                    errors.Add(new MigrationValidationError("opening-balances", i + 1, "active_loan_no", $"Loan number '{loanNo}' already exists in database."));
+                    continue;
+                }
+
                 if (loanTerm < 1) loanTerm = 1;
             }
 
             balances.Add(new ParsedOpeningBalanceRow(code, Money.Php(cbu).Amount, Money.Php(sav).Amount, loanNo, prodCode, Money.Php(loanPrin).Amount, loanTerm));
         }
 
-        // 3. Cash/Bank Opening CSV (2 exact columns)
+        // 3. Cash/Bank Opening CSV (2 exact columns; validates unique & existing treasury account codes)
         var cbLines = SplitCsvLines(payload.CashBankCsv);
         for (var i = 1; i < cbLines.Count; i++)
         {
-            var cols = cbLines[i].Split(',');
-            if (cols.Length != 2)
+            var cols = ParseRfc4180CsvRow(cbLines[i]);
+            if (cols.Count != 2)
             {
-                errors.Add(new MigrationValidationError("cash-bank", i + 1, "columns", $"Column shift detected: expected 2 columns, got {cols.Length}."));
+                errors.Add(new MigrationValidationError("cash-bank", i + 1, "columns", $"Column shift detected: expected 2 columns, got {cols.Count}."));
+                continue;
+            }
+
+            var acctCode = cols[0].Trim().ToUpperInvariant();
+            if (!seenCashAccountCodes.Add(acctCode))
+            {
+                errors.Add(new MigrationValidationError("cash-bank", i + 1, "account_code", $"Duplicate cash/bank account_code '{acctCode}' in CSV."));
+                continue;
+            }
+
+            if (!existingTreasuryCodes.Contains(acctCode))
+            {
+                errors.Add(new MigrationValidationError("cash-bank", i + 1, "account_code", $"Cash/bank account_code '{acctCode}' does not exist in configured Treasury accounts."));
                 continue;
             }
 
@@ -532,10 +575,63 @@ public sealed class CutOffMigrationService(
                 continue;
             }
 
-            cashBanks.Add(new ParsedCashBankRow(cols[0].Trim().ToUpperInvariant(), Money.Php(amt).Amount));
+            cashBanks.Add(new ParsedCashBankRow(acctCode, Money.Php(amt).Amount));
         }
 
         return new ParsedMigrationBatch(members, balances, cashBanks, errors);
+    }
+
+    /// <summary>
+    /// Minimal RFC-4180 CSV row parser supporting quoted fields with embedded commas and escaped double quotes ("").
+    /// </summary>
+    public static List<string> ParseRfc4180CsvRow(string line)
+    {
+        var fields = new List<string>();
+        var current = new System.Text.StringBuilder();
+        var inQuotes = false;
+
+        for (var i = 0; i < line.Length; i++)
+        {
+            var ch = line[i];
+            if (inQuotes)
+            {
+                if (ch == '"')
+                {
+                    if (i + 1 < line.Length && line[i + 1] == '"')
+                    {
+                        current.Append('"');
+                        i++;
+                    }
+                    else
+                    {
+                        inQuotes = false;
+                    }
+                }
+                else
+                {
+                    current.Append(ch);
+                }
+            }
+            else
+            {
+                if (ch == ',')
+                {
+                    fields.Add(current.ToString());
+                    current.Clear();
+                }
+                else if (ch == '"' && current.Length == 0)
+                {
+                    inQuotes = true;
+                }
+                else
+                {
+                    current.Append(ch);
+                }
+            }
+        }
+
+        fields.Add(current.ToString());
+        return fields;
     }
 
     private static List<string> SplitCsvLines(string? csv) =>

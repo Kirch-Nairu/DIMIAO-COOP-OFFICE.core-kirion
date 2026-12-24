@@ -250,6 +250,26 @@ public sealed class LoanServicingService(
                 throw new DomainRuleException("PENALTY_ALREADY_DECIDED", $"Penalty review is already '{review.Status}'.");
             }
 
+            // Block penalty decision if target installment was superseded or parent loan is closed
+            await using (var chkInst = unitOfWork.Connection.CreateCommand())
+            {
+                chkInst.Transaction = unitOfWork.CurrentTransaction;
+                chkInst.CommandText = """
+                    SELECT i.is_superseded, l.status
+                    FROM lending.loan_installments i
+                    INNER JOIN lending.loans l ON l.id = i.loan_id
+                    WHERE i.id = @iid;
+                    """;
+                chkInst.Parameters.AddWithValue("iid", review.InstallmentId);
+                await using var r = await chkInst.ExecuteReaderAsync(cancellationToken);
+                if (!await r.ReadAsync(cancellationToken) || r.GetBoolean(0) || r.GetString(1) is LoanStatuses.PaidOff or LoanStatuses.Rejected)
+                {
+                    throw new DomainRuleException(
+                        "INSTALLMENT_SUPERSEDED_OR_CLOSED",
+                        "Cannot decide penalty review on a superseded installment or closed loan.");
+                }
+            }
+
             var smallBranchOverride = await tenancyService.IsSmallBranchOverrideEnabledAsync(cancellationToken);
             if (dec == "WAIVED" && review.PreparedByUserId == approver.UserId && !smallBranchOverride)
             {
@@ -353,6 +373,37 @@ public sealed class LoanServicingService(
                     $"Loan '{loan.LoanNo}' has reached maximum allowed restructures ({frozenPolicy.MaxRestructures}).");
             }
 
+            // Enforce maker-checker separation on loan restructures unless onboarding small-branch override is enabled
+            var smallBranchOverride = await tenancyService.IsSmallBranchOverrideEnabledAsync(cancellationToken);
+            if (preparedBy == approver.UserId && !smallBranchOverride)
+            {
+                throw new ForbiddenOperationException("Maker-checker violation: loan restructure must be approved by a distinct Branch Head / System Admin.");
+            }
+
+            // Prevent silent wipeout of unpaid approved penalties or overdue accrued interest before superseding installments
+            await using (var arrearsCmd = unitOfWork.Connection.CreateCommand())
+            {
+                arrearsCmd.Transaction = unitOfWork.CurrentTransaction;
+                arrearsCmd.CommandText = """
+                    SELECT COALESCE(SUM(penalty_assessed - penalty_paid), 0),
+                           COALESCE(SUM(CASE WHEN due_date < @rdate THEN (interest_due - interest_paid) ELSE 0 END), 0)
+                    FROM lending.loan_installments
+                    WHERE loan_id = @lid AND is_superseded = FALSE;
+                    """;
+                arrearsCmd.Parameters.AddWithValue("lid", loan.Id);
+                arrearsCmd.Parameters.AddWithValue("rdate", command.RestructureDate);
+                await using var ar = await arrearsCmd.ExecuteReaderAsync(cancellationToken);
+                await ar.ReadAsync(cancellationToken);
+                var unpaidPenalties = ar.GetDecimal(0);
+                var overdueInterest = ar.GetDecimal(1);
+                if (unpaidPenalties > 0m || overdueInterest > 0m)
+                {
+                    throw new DomainRuleException(
+                        "UNSETTLED_ARREARS_BEFORE_RESTRUCTURE",
+                        $"Cannot restructure '{loan.LoanNo}' while unpaid approved penalties ({unpaidPenalties:N2}) or overdue accrued interest ({overdueInterest:N2}) remain unsettled. Collect or record a dual-approved waiver first.");
+                }
+            }
+
             // Find current active schedule version
             Guid currentVersionId;
             int currentVersionNo;
@@ -390,7 +441,26 @@ public sealed class LoanServicingService(
                 await supCmd.ExecuteNonQueryAsync(cancellationToken);
             }
 
-            // Generate new schedule on the FULL remaining principal balance (closing REST-EX-001 / SCH-EX-006 defect!)
+            // Auto-cancel any pending SUGGESTED penalty reviews belonging to superseded installments
+            await using (var cancelPenCmd = unitOfWork.Connection.CreateCommand())
+            {
+                cancelPenCmd.Transaction = unitOfWork.CurrentTransaction;
+                cancelPenCmd.CommandText = """
+                    UPDATE lending.loan_penalty_reviews
+                    SET status = 'REJECTED',
+                        approved_amount = 0,
+                        reason = 'Auto-cancelled upon loan restructure',
+                        approved_by_user_id = @appr,
+                        decided_at_utc = @now
+                    WHERE loan_id = @lid AND status = 'SUGGESTED';
+                    """;
+                cancelPenCmd.Parameters.AddWithValue("appr", approver.UserId);
+                cancelPenCmd.Parameters.AddWithValue("now", clock.UtcNow);
+                cancelPenCmd.Parameters.AddWithValue("lid", loan.Id);
+                await cancelPenCmd.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            // Generate new schedule on the full remaining principal balance
             var newTerm = command.NewTermMonths ?? frozenPolicy.RestructureTermMonths;
             var newRate = command.NewMonthlyInterestRate ?? frozenPolicy.RestructureMonthlyInterestRate;
             var newMethod = string.IsNullOrWhiteSpace(command.InterestMethod)

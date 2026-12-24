@@ -3,6 +3,7 @@ using DiCoPro.BuildingBlocks;
 using DiCoPro.Modules.AccountingGl.Contracts;
 using DiCoPro.Modules.AuditPrivacy.Contracts;
 using DiCoPro.Modules.CapitalDeposits.Contracts;
+using DiCoPro.Modules.Documents.Contracts;
 using DiCoPro.Modules.Lending.Contracts;
 using DiCoPro.Modules.Lending.Domain;
 using DiCoPro.Modules.Membership.Contracts;
@@ -24,6 +25,7 @@ public sealed class LendingService(
     ICapitalDepositsService capitalService,
     ITreasuryService treasuryService,
     IAccountingGlService accountingGl,
+    IPhysicalSerialRegistryService serialRegistry,
     IAuditPrivacyService auditService) : ILendingService, ISubledgerParityProvider
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
@@ -223,6 +225,13 @@ public sealed class LendingService(
             }
 
             var eventId = $"REL-{loan.Id}";
+            if (!string.IsNullOrWhiteSpace(cvRef))
+            {
+                await serialRegistry.RegisterPhysicalSerialInActiveTxAsync(
+                    PhysicalSerialTypes.CashVoucher, cvRef, "Lending", eventId, cancellationToken);
+            }
+
+            // Record Treasury disbursement FIRST in canonical lock order (Loan -> Treasury -> Capital -> GL)
             var jv = await accountingGl.PostOperationalEntryInActiveTxAsync(new PostJournalCommand(
                 releaseDate,
                 $"Loan release {loan.LoanNo} for {member.MemberCode} ({member.FullName})",
@@ -231,14 +240,12 @@ public sealed class LendingService(
                 eventId,
                 journalLines), cancellationToken);
 
-            // Credit member Savings & CBU subledgers atomically inside the same ACID transaction!
-            if (loan.SavingsRetentionAmount > 0m)
-            {
-                await capitalService.CreditLoanRetentionInActiveTxAsync(
-                    loan.MemberId, CapitalAccountTypes.Savings, releaseDate, loan.SavingsRetentionAmount,
-                    eventId, jv.Id, cvRef ?? loan.LoanNo, cancellationToken);
-            }
+            // Record Treasury cash disbursement strictly for Net Proceeds (never gross principal!)
+            await treasuryService.RecordMovementInActiveTxAsync(new RecordTreasuryMovementCommand(
+                cashBankAccountId, releaseDate, "DISBURSEMENT", loan.NetProceedsAmount, member.FullName,
+                "Lending", eventId, MemberId: loan.MemberId, OrCvRef: cvRef ?? loan.LoanNo, JournalEntryId: jv.Id), cancellationToken);
 
+            // Credit member Savings & CBU subledgers atomically inside the same ACID transaction!
             if (loan.CbuRetentionAmount > 0m)
             {
                 await capitalService.CreditLoanRetentionInActiveTxAsync(
@@ -246,10 +253,12 @@ public sealed class LendingService(
                     eventId, jv.Id, cvRef ?? loan.LoanNo, cancellationToken);
             }
 
-            // Record Treasury cash disbursement strictly for Net Proceeds (never gross principal!)
-            await treasuryService.RecordMovementInActiveTxAsync(new RecordTreasuryMovementCommand(
-                cashBankAccountId, releaseDate, "DISBURSEMENT", loan.NetProceedsAmount, member.FullName,
-                "Lending", eventId, MemberId: loan.MemberId, OrCvRef: cvRef ?? loan.LoanNo, JournalEntryId: jv.Id), cancellationToken);
+            if (loan.SavingsRetentionAmount > 0m)
+            {
+                await capitalService.CreditLoanRetentionInActiveTxAsync(
+                    loan.MemberId, CapitalAccountTypes.Savings, releaseDate, loan.SavingsRetentionAmount,
+                    eventId, jv.Id, cvRef ?? loan.LoanNo, cancellationToken);
+            }
 
             // Generate exact centavo amortization schedule from frozen contract snapshot
             var schedule = LoanCalculationEngine.GenerateSchedule(
@@ -361,6 +370,12 @@ public sealed class LendingService(
 
             var paymentId = Guid.NewGuid();
             var eventId = $"PAY-{paymentId}";
+            if (!string.IsNullOrWhiteSpace(orRef))
+            {
+                await serialRegistry.RegisterPhysicalSerialInActiveTxAsync(
+                    PhysicalSerialTypes.BirOr, orRef, "Lending", eventId, cancellationToken);
+            }
+
             var jv = await accountingGl.PostOperationalEntryInActiveTxAsync(new PostJournalCommand(
                 businessDate,
                 $"Loan payment for {loan.LoanNo} ({member.MemberCode}): Prin {alloc.TotalPrincipalAllocated:N2}, Int {alloc.TotalInterestAllocated:N2}, Pen {alloc.TotalPenaltyAllocated:N2}",
@@ -701,6 +716,16 @@ public sealed class LendingService(
         cmd.Parameters.AddWithValue("mid", memberId);
         cmd.Parameters.AddWithValue("asof", asOfDate);
         return Math.Max(0, Convert.ToInt32(await cmd.ExecuteScalarAsync(cancellationToken)));
+    }
+
+    public async Task<bool> LoanNumberExistsAsync(string loanNo, CancellationToken cancellationToken)
+    {
+        await unitOfWork.OpenAsync(cancellationToken);
+        await using var cmd = unitOfWork.Connection.CreateCommand();
+        cmd.Transaction = unitOfWork.CurrentTransaction;
+        cmd.CommandText = "SELECT EXISTS (SELECT 1 FROM lending.loans WHERE loan_no = @lno);";
+        cmd.Parameters.AddWithValue("lno", loanNo.Trim().ToUpperInvariant());
+        return (bool)(await cmd.ExecuteScalarAsync(cancellationToken) ?? false);
     }
 
     public async Task<IReadOnlyList<SubledgerParityCheckDto>> ComputeChecksAsync(
