@@ -31,6 +31,9 @@ public sealed class TreasuryModuleInstaller : IModuleInstaller
         group.MapGet("/accounts", async (TreasuryService svc, CancellationToken ct) =>
             Results.Ok(await svc.ListCashBankAccountsAsync(ct)));
 
+        group.MapGet("/transactions", async (int? limit, TreasuryService svc, CancellationToken ct) =>
+            Results.Ok(await svc.ListRecentTransactionsAsync(limit ?? 50, ct)));
+
         group.MapPost("/accounts/seed-defaults", async (TreasuryService svc, CancellationToken ct) =>
             Results.Created("/api/v1/treasury/accounts", await svc.SeedDefaultCashBankAccountsAsync(ct)));
 

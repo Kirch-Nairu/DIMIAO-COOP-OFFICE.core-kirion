@@ -94,3 +94,43 @@ export function getManilaBusinessDate(): string {
     day: '2-digit',
   }).format(new Date());
 }
+
+/**
+ * Fetches a DB-bound PDF via POST (e.g. Payment Slip or Cash Voucher) using HttpOnly cookies
+ * and opens the rendered PDF blob cleanly in a new browser tab.
+ */
+export async function openPostPdfBlob(
+  path: string,
+  body: unknown,
+  fallbackFilename: string,
+): Promise<void> {
+  const response = await fetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify(body),
+  });
+
+  if (!response.ok) {
+    let payload: ApiErrorPayload = { error: 'PDF_GENERATION_FAILED', message: `HTTP ${response.status}` };
+    try {
+      payload = (await response.json()) as ApiErrorPayload;
+    } catch {
+      // keep fallback
+    }
+    throw new ApiClientError(response.status, payload.error, payload.message);
+  }
+
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const win = window.open(url, '_blank', 'noopener,noreferrer');
+  if (!win) {
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fallbackFilename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
