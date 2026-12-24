@@ -1,30 +1,18 @@
 using System.Net;
 using System.Net.Http.Json;
 using DiCoPro.IntegrationTests.Infrastructure;
-using Microsoft.AspNetCore.Mvc.Testing;
-using Microsoft.Extensions.Configuration;
 using Xunit;
 
 namespace DiCoPro.IntegrationTests;
 
-public sealed class HostHealthIntegrationTests(DisposablePostgresFixture pg) : IClassFixture<DisposablePostgresFixture>
+[Collection("Postgres")]
+public sealed class HostHealthIntegrationTests(DisposablePostgresFixture pg)
 {
     [Fact]
     public async Task HealthEndpoint_MigratesAllTenSchemasAndReportsUp()
     {
-        await using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
-        {
-            builder.ConfigureAppConfiguration((_, cfg) =>
-            {
-                cfg.AddInMemoryCollection(new Dictionary<string, string?>
-                {
-                    ["DICOPRO_DB_MIGRATION_CONNECTION"] = pg.MigrationConnectionString,
-                    ["DICOPRO_DB_APP_CONNECTION"] = pg.AppConnectionString,
-                    ["DICOPRO_DB_APP_ROLE"] = pg.AppRoleName,
-                    ["DICOPRO_AUTO_MIGRATE"] = "true"
-                });
-            });
-        });
+        var db = await pg.CreateIsolatedDatabaseAsync("health");
+        await using var factory = TestHostFactory.Create(db);
 
         using var client = factory.CreateClient();
         var response = await client.GetAsync("/api/v1/health");

@@ -6,20 +6,29 @@ using Xunit;
 
 namespace DiCoPro.IntegrationTests.Infrastructure;
 
+[CollectionDefinition("Postgres")]
+public sealed class PostgresTestCollection : ICollectionFixture<DisposablePostgresFixture>;
+
+public sealed record IsolatedTestDatabase(
+    string DatabaseName,
+    string MigrationConnectionString,
+    string AppConnectionString,
+    string AppRoleName,
+    int Port,
+    string PgBinDir);
+
 /// <summary>
-/// Spins up a completely isolated, disposable PostgreSQL 16 database cluster in a temporary directory
-/// using the local PostgreSQL 16 binaries (or an explicit DICOPRO_TEST_PG_CONNECTION override).
-/// Enforces real PostgreSQL 16 ACID locking, CHECK constraints, and least-privilege dicopro_app REVOKE UPDATE/DELETE.
+/// Spins up ONE completely isolated disposable PostgreSQL 16 cluster per test run and provisions
+/// dedicated fresh databases per test class for instant, interference-free parallel-safe testing.
 /// </summary>
 public sealed class DisposablePostgresFixture : IAsyncLifetime
 {
     private string? _tempDataDir;
     private string? _pgBinDir;
     private bool _ownsCluster;
+    private string _adminConnStr = string.Empty;
 
     public int Port { get; private set; }
-    public string MigrationConnectionString { get; private set; } = string.Empty;
-    public string AppConnectionString { get; private set; } = string.Empty;
     public string AppRoleName { get; } = "dicopro_app";
     public string PgBinDir => _pgBinDir ?? ResolvePgBinDir();
 
@@ -28,8 +37,7 @@ public sealed class DisposablePostgresFixture : IAsyncLifetime
         var overrideConn = Environment.GetEnvironmentVariable("DICOPRO_TEST_PG_CONNECTION");
         if (!string.IsNullOrWhiteSpace(overrideConn))
         {
-            MigrationConnectionString = overrideConn;
-            AppConnectionString = Environment.GetEnvironmentVariable("DICOPRO_TEST_PG_APP_CONNECTION") ?? overrideConn;
+            _adminConnStr = overrideConn;
             return;
         }
 
@@ -55,7 +63,7 @@ fsync = on
 synchronous_commit = on
 full_page_writes = on
 timezone = 'Asia/Manila'
-max_connections = 100
+max_connections = 150
 """);
 
         var logPath = Path.Combine(_tempDataDir, "postgres.log");
@@ -65,32 +73,38 @@ max_connections = 100
             logPath);
 
         _ownsCluster = true;
+        _adminConnStr = $"Host=127.0.0.1;Port={Port};Database=postgres;Username=dicopro_migrator;Password=dicopro_test_mig_pw;Pooling=false";
 
-        var adminConnStr = $"Host=127.0.0.1;Port={Port};Database=postgres;Username=dicopro_migrator;Password=dicopro_test_mig_pw";
-        await using (var adminConn = new NpgsqlConnection(adminConnStr))
+        await using var adminConn = new NpgsqlConnection(_adminConnStr);
+        await adminConn.OpenAsync();
+        await using var roleCmd = adminConn.CreateCommand();
+        roleCmd.CommandText = "CREATE ROLE dicopro_app LOGIN PASSWORD 'dicopro_test_app_pw';";
+        await roleCmd.ExecuteNonQueryAsync();
+    }
+
+    public async Task<IsolatedTestDatabase> CreateIsolatedDatabaseAsync(string prefix)
+    {
+        var dbName = $"dicopro_{prefix}_{Guid.NewGuid():N}"[..32].ToLowerInvariant();
+        await using (var adminConn = new NpgsqlConnection(_adminConnStr))
         {
             await adminConn.OpenAsync();
-            await using (var roleCmd = adminConn.CreateCommand())
-            {
-                roleCmd.CommandText = "CREATE ROLE dicopro_app LOGIN PASSWORD 'dicopro_test_app_pw';";
-                await roleCmd.ExecuteNonQueryAsync();
-            }
-
-            await using (var dbCreateCmd = adminConn.CreateCommand())
-            {
-                dbCreateCmd.CommandText = "CREATE DATABASE dicopro_test OWNER dicopro_migrator;";
-                await dbCreateCmd.ExecuteNonQueryAsync();
-            }
+            await using var cmd = adminConn.CreateCommand();
+            cmd.CommandText = $"CREATE DATABASE \"{dbName}\" OWNER dicopro_migrator;";
+            await cmd.ExecuteNonQueryAsync();
         }
 
-        MigrationConnectionString = $"Host=127.0.0.1;Port={Port};Database=dicopro_test;Username=dicopro_migrator;Password=dicopro_test_mig_pw;Pooling=false";
-        AppConnectionString = $"Host=127.0.0.1;Port={Port};Database=dicopro_test;Username=dicopro_app;Password=dicopro_test_app_pw;Pooling=true";
+        var migConn = $"Host=127.0.0.1;Port={Port};Database={dbName};Username=dicopro_migrator;Password=dicopro_test_mig_pw;Pooling=false";
+        var appConn = $"Host=127.0.0.1;Port={Port};Database={dbName};Username=dicopro_app;Password=dicopro_test_app_pw;Pooling=true;Maximum Pool Size=25";
 
-        await using var dbConn = new NpgsqlConnection(MigrationConnectionString);
-        await dbConn.OpenAsync();
-        await using var grantCmd = dbConn.CreateCommand();
-        grantCmd.CommandText = "GRANT CONNECT ON DATABASE dicopro_test TO dicopro_app;";
-        await grantCmd.ExecuteNonQueryAsync();
+        await using (var dbConn = new NpgsqlConnection(migConn))
+        {
+            await dbConn.OpenAsync();
+            await using var grantCmd = dbConn.CreateCommand();
+            grantCmd.CommandText = $"GRANT CONNECT ON DATABASE \"{dbName}\" TO dicopro_app;";
+            await grantCmd.ExecuteNonQueryAsync();
+        }
+
+        return new IsolatedTestDatabase(dbName, migConn, appConn, AppRoleName, Port, PgBinDir);
     }
 
     public async Task DisposeAsync()
@@ -101,7 +115,7 @@ max_connections = 100
             var dataDir = Path.Combine(_tempDataDir, "data");
             try
             {
-                RunProcessDetachedOutput(Path.Combine(_pgBinDir, "pg_ctl.exe"), $"-D \"{dataDir}\" -m fast -w stop", null);
+                RunProcessDetachedOutput(Path.Combine(_pgBinDir, "pg_ctl.exe"), $"-D \"{dataDir}\" -m immediate -w stop", null);
             }
             catch
             {
@@ -139,7 +153,7 @@ max_connections = 100
             }
         }
 
-        throw new InvalidOperationException("PostgreSQL 16 binaries (initdb/pg_ctl) not found. Install PostgreSQL 16 or set DICOPRO_TEST_PG_CONNECTION.");
+        throw new InvalidOperationException("PostgreSQL 16 binaries (initdb/pg_ctl) not found.");
     }
 
     private static int ReserveLoopbackPort()

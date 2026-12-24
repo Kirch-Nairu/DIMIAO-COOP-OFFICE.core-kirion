@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient
 import { BrowserRouter, NavLink, Route, Routes } from 'react-router-dom';
 import { apiRequest } from '../shared/apiClient';
 import { PolicyDashboardPage } from '../features/policy/PolicyDashboardPage';
+import { AccountingTreasuryPage } from '../features/accounting/AccountingTreasuryPage';
 
 interface AuthStatus {
   initialized: boolean;
@@ -322,6 +323,9 @@ function AuthenticatedWorkspace() {
             <NavLink to="/policies" className="rounded border border-[#E2E5E9] px-3 py-1.5 font-medium">
               Policies
             </NavLink>
+            <NavLink to="/accounting" className="rounded border border-[#E2E5E9] px-3 py-1.5 font-medium">
+              Accounting &amp; Treasury
+            </NavLink>
             <NavLink to="/audit" className="rounded border border-[#E2E5E9] px-3 py-1.5 font-medium">
               Audit Trail
             </NavLink>
@@ -338,6 +342,7 @@ function AuthenticatedWorkspace() {
       <main className="mx-auto max-w-7xl p-4 sm:p-6">
         <Routes>
           <Route path="/policies" element={<PolicyDashboardPage />} />
+          <Route path="/accounting" element={<AccountingTreasuryPage />} />
           <Route path="/audit" element={<AuditTrailPage />} />
           <Route path="*" element={<OnboardingSetupPage />} />
         </Routes>

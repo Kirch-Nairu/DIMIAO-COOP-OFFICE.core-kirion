@@ -10,27 +10,14 @@ using Xunit;
 
 namespace DiCoPro.IntegrationTests;
 
-public sealed class PolicyGovernanceIntegrationTests(DisposablePostgresFixture pg) : IClassFixture<DisposablePostgresFixture>
+[Collection("Postgres")]
+public sealed class PolicyGovernanceIntegrationTests(DisposablePostgresFixture pg)
 {
-    private WebApplicationFactory<Program> CreateFactory() =>
-        new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
-        {
-            builder.ConfigureAppConfiguration((_, cfg) =>
-            {
-                cfg.AddInMemoryCollection(new Dictionary<string, string?>
-                {
-                    ["DICOPRO_DB_MIGRATION_CONNECTION"] = pg.MigrationConnectionString,
-                    ["DICOPRO_DB_APP_CONNECTION"] = pg.AppConnectionString,
-                    ["DICOPRO_DB_APP_ROLE"] = pg.AppRoleName,
-                    ["DICOPRO_AUTO_MIGRATE"] = "true"
-                });
-            });
-        });
-
     [Fact]
     public async Task TieredPolicyGovernance_DryRun_DualControl_And_ImmutableRollback()
     {
-        await using var factory = CreateFactory();
+        var db = await pg.CreateIsolatedDatabaseAsync("policy");
+        await using var factory = TestHostFactory.Create(db);
         using var bhClient = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
         using var bkClient = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
 

@@ -9,28 +9,14 @@ using Xunit;
 
 namespace DiCoPro.IntegrationTests;
 
-public sealed class PlatformAuthAndAuditIntegrationTests(DisposablePostgresFixture pg) : IClassFixture<DisposablePostgresFixture>
+[Collection("Postgres")]
+public sealed class PlatformAuthAndAuditIntegrationTests(DisposablePostgresFixture pg)
 {
-    private WebApplicationFactory<Program> CreateFactory(int idleMinutes = 15) =>
-        new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
-        {
-            builder.ConfigureAppConfiguration((_, cfg) =>
-            {
-                cfg.AddInMemoryCollection(new Dictionary<string, string?>
-                {
-                    ["DICOPRO_DB_MIGRATION_CONNECTION"] = pg.MigrationConnectionString,
-                    ["DICOPRO_DB_APP_CONNECTION"] = pg.AppConnectionString,
-                    ["DICOPRO_DB_APP_ROLE"] = pg.AppRoleName,
-                    ["DICOPRO_AUTO_MIGRATE"] = "true",
-                    ["DICOPRO_SESSION_IDLE_MINUTES"] = idleMinutes.ToString()
-                });
-            });
-        });
-
     [Fact]
     public async Task AuthLifecycle_Rbac_Lockout_Idempotency_And_AppendOnlyAudit_EnforcedByPostgres()
     {
-        await using var factory = CreateFactory();
+        var db = await pg.CreateIsolatedDatabaseAsync("auth");
+        await using var factory = TestHostFactory.Create(db);
         using var client = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
 
         // 1. Bootstrap initial BranchHead admin
@@ -153,7 +139,7 @@ public sealed class PlatformAuthAndAuditIntegrationTests(DisposablePostgresFixtu
         Assert.Contains("locked", lockedBody, StringComparison.OrdinalIgnoreCase);
 
         // 8. Database-level immutability proof: dicopro_app CANNOT UPDATE or DELETE audit.audit_events
-        await using var appConn = new NpgsqlConnection(pg.AppConnectionString);
+        await using var appConn = new NpgsqlConnection(db.AppConnectionString);
         await appConn.OpenAsync();
         await using var updateCmd = appConn.CreateCommand();
         updateCmd.CommandText = "UPDATE audit.audit_events SET summary = 'TAMPERED';";
