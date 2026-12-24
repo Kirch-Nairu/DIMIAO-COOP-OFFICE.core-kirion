@@ -16,7 +16,8 @@
 
 1. Completed read-only discovery digestion and decimal arithmetic audit of the DiCoPro MPC V2 workbook export, confirming 8 systemic calculation/reconciliation flaws to eliminate by construction.
 2. Conducted a full 12-decision `/grill-me` session locking product scope, standalone LAN deployment, tech stack, Branch-Head tiered policy governance, CDA MC 2022-24 COA & posting mode, lending/penalty invariants, commercial/MIGS v1 boundaries, PDF/OR printing, hybrid migration wizard, and Windows service/backup packaging.
-3. Under explicit Nest Authorization from Engineer Kirch Ivan Balite, established `NEST-2` (Governed) repository-specific Forge memory, 4 ADRs, governance policy, active work ledger, Nest Completion Report, First Bounded Code Writer Handoff (`W-001`), and Fresh-Chat Bootstrap Packet on branch `forge/nest-init`.
+3. Under explicit Nest Authorization from Engineer Kirch Ivan Balite, established `NEST-2` (Governed) repository-specific Forge memory, 4 ADRs, governance policy, active work ledger, Nest Completion Report, and initial handoff on `forge/nest-init`, independently verified (`4e65f708083503527542c6dc9bd0366cae348341`), and merged via `--no-ff` into `main@78b534b372b40b7f932637b6e68a4490d338376d`.
+4. Authored the comprehensive master plan ([.forge/ENGINEERING_PLAN.md](ENGINEERING_PLAN.md)) and full sequenced `V1`–`V10` Code Writer handoff ([.forge/handoffs/001-dicopro-v1-full-build.md](handoffs/001-dicopro-v1-full-build.md) + updated [001-bootstrap-packet.md](handoffs/001-bootstrap-packet.md)) on `forge/plan-and-full-handoff` per Engineer Kirch's directive.
 
 ## Current accepted state
 
@@ -35,8 +36,8 @@
 
 ## Open blockers
 
-- **Review & Merge Gate:** Engineer Kirch must review and merge `forge/nest-init` into `main` (or explicitly authorize `W-001` to branch directly from the `forge/nest-init` commit SHA) before launching Code Writer `W-001`.
-- **Toolchain Check (at `W-001` preflight):** Code Writer `W-001` must verify local `.NET SDK`, `Node.js/npm`, and `Docker` availability on the developer workstation before scaffolding.
+- **Review & Merge Gate:** Independent frozen-SHA review and merge of `forge/plan-and-full-handoff` into `main` must complete before launching Code Writer `W-001` from the resulting `main` SHA.
+- **Toolchain Check (at `W-001` preflight):** Code Writer `W-001` must verify local `.NET SDK` (8.0+), `Node.js/npm` (20+), `Docker`, and `pg_dump` availability on the developer workstation before scaffolding.
 
 ## Do not reopen
 

@@ -46,7 +46,7 @@ Owned paths `W-001` may create/edit:
 ## Dependencies / active work
 
 - Sole active Code Writer (`W-001`, no parallel writers active; see [.forge/ACTIVE_WORK_LEDGER.md](../ACTIVE_WORK_LEDGER.md)).
-- Expected integration order = `1` after governance baseline on `main`.
+- Expected integration order = `3` in [.forge/ACTIVE_WORK_LEDGER.md](../ACTIVE_WORK_LEDGER.md) (first implementation branch after governance branches `M-001` and `M-002`).
 
 ## Out of scope
 
