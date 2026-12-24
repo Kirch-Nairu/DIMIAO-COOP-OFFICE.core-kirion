@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\DiCoPro.BuildingBlocks\DiCoPro.BuildingBlocks.csproj" />
+  </ItemGroup>
+</Project>

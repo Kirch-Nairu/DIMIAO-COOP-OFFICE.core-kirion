@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Npgsql" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore" />
+    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\DiCoPro.BuildingBlocks\DiCoPro.BuildingBlocks.csproj" />
+    <ProjectReference Include="..\DiCoPro.Modules.AuditPrivacy.Contracts\DiCoPro.Modules.AuditPrivacy.Contracts.csproj" />
+
+  </ItemGroup>
+</Project>

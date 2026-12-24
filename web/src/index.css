@@ -1,0 +1,25 @@
+@import "tailwindcss";
+
+:root {
+  --color-primary: #24364b;
+  --color-bg: #f7f7f5;
+  --color-surface: #ffffff;
+  --color-text: #20252b;
+  --color-muted: #596375;
+  --color-border: #e2e5e9;
+  --color-pending: #b7791f;
+  --color-overdue: #b54747;
+  --color-completed: #315e91;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

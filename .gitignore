@@ -1,0 +1,33 @@
+# .NET build outputs
+bin/
+obj/
+*.user
+*.suo
+*.cache
+*.nupkg
+*.snupkg
+TestResults/
+
+# Node / SPA outputs
+web/node_modules/
+web/dist/
+web/*.tsbuildinfo
+src/DiCoPro.Host/wwwroot/
+
+# Secrets & local runtime state
+.env
+.env.local
+appsettings.Development.json
+appsettings.Local.json
+*.dcbackup
+*.key
+*.pfx
+backups/
+
+# OS & IDE
+.vs/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log
