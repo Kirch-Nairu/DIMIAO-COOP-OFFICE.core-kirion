@@ -30,14 +30,7 @@ public sealed class PolicyGovernanceIntegrationTests(DisposablePostgresFixture p
         });
         await bhClient.PostAsJsonAsync("/api/v1/auth/login", new { username = "bh_policy", password = "StrongPassword123!" });
 
-        await bhClient.PostAsJsonAsync("/api/v1/platform/users", new
-        {
-            username = "bk_policy",
-            fullName = "Bookkeeper",
-            password = "BookkeeperPassword123!",
-            role = CooperativeRoles.Bookkeeper
-        });
-        await bkClient.PostAsJsonAsync("/api/v1/auth/login", new { username = "bk_policy", password = "BookkeeperPassword123!" });
+        await TestHostFactory.CreateAndActivateStaffAsync(bhClient, bkClient, "bk_policy", "Bookkeeper", "BookkeeperPassword123!", CooperativeRoles.Bookkeeper);
 
         // 1. Seed DiCoPro baseline (v1)
         var seedResp = await bhClient.PostAsJsonAsync("/api/v1/policies/seed-baseline", new { boardResolutionRef = "BR-2026-001" });

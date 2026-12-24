@@ -8,13 +8,15 @@ public readonly record struct Money : IComparable<Money>
 {
     public const string DefaultCurrency = "PHP";
 
+    private readonly string? _currency;
+
     public decimal Amount { get; }
-    public string Currency { get; }
+    public string Currency => string.IsNullOrWhiteSpace(_currency) ? DefaultCurrency : _currency;
 
     private Money(decimal amount, string currency)
     {
         Amount = decimal.Round(amount, 2, MidpointRounding.AwayFromZero);
-        Currency = string.IsNullOrWhiteSpace(currency) ? DefaultCurrency : currency.ToUpperInvariant();
+        _currency = string.IsNullOrWhiteSpace(currency) ? DefaultCurrency : currency.ToUpperInvariant();
     }
 
     public static Money Zero => new(0m, DefaultCurrency);

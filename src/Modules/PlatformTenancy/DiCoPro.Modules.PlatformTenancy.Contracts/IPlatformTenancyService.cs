@@ -29,7 +29,8 @@ public sealed record OfficeProfileDto(
     string OnboardingState,
     bool SmallBranchOverrideEnabled,
     DateOnly? CutOffDate,
-    IReadOnlyList<string> EnabledModules);
+    IReadOnlyList<string> EnabledModules,
+    Guid? CutoffPreparedByUserId = null);
 
 public sealed record StaffUserDto(
     Guid Id,
@@ -42,30 +43,48 @@ public sealed record StaffUserDto(
     DateTimeOffset? LockedUntilUtc,
     DateTimeOffset CreatedAtUtc);
 
-public sealed record IdempotencyReplayResult(
-    bool AlreadyProcessed,
-    int? StatusCode,
-    string? ResponseBodyJson);
+public enum IdempotencyClaimStatus
+{
+    Claimed = 0,
+    CompletedReplay = 1,
+    InProgressConflict = 2,
+    PayloadMismatchConflict = 3
+}
+
+public sealed record IdempotencyClaimResult(
+    IdempotencyClaimStatus Status,
+    int? ResponseStatusCode = null,
+    string? ResponseContentType = null,
+    string? ResponseBodyText = null);
 
 public interface IPlatformTenancyService
 {
     Task<OfficeProfileDto> GetOfficeProfileAsync(CancellationToken cancellationToken);
     Task RequireLiveOrPilotAllowedAsync(bool allowPilot, CancellationToken cancellationToken);
     Task<bool> IsSmallBranchOverrideEnabledAsync(CancellationToken cancellationToken);
-    Task AdvanceOnboardingStateAsync(string targetState, DateOnly? cutOffDate, CancellationToken cancellationToken);
+    Task AdvanceOnboardingStateAsync(string targetState, DateOnly? cutOffDate, CancellationToken cancellationToken, Guid? cutoffPreparedByUserId = null);
     Task<AuthenticatedActor?> ValidateSessionTokenAsync(string rawSessionToken, CancellationToken cancellationToken);
-    Task<IdempotencyReplayResult> CheckIdempotencyAsync(
+    Task ChangeOwnPasswordAsync(string currentPassword, string newPassword, CancellationToken cancellationToken);
+
+    Task<IdempotencyClaimResult> TryClaimIdempotencyAsync(
         string idempotencyKey,
         Guid actorUserId,
         string endpoint,
         string requestHash,
         CancellationToken cancellationToken);
-    Task SaveIdempotencyResponseAsync(
+
+    Task CompleteIdempotencyAsync(
         string idempotencyKey,
         Guid actorUserId,
         string endpoint,
-        string requestHash,
         int statusCode,
-        string responseBodyJson,
+        string contentType,
+        string responseBodyText,
+        CancellationToken cancellationToken);
+
+    Task ReleaseIdempotencyClaimAsync(
+        string idempotencyKey,
+        Guid actorUserId,
+        string endpoint,
         CancellationToken cancellationToken);
 }

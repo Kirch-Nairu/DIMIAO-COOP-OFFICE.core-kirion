@@ -32,21 +32,12 @@ public sealed class LendingServicingIntegrationTests(DisposablePostgresFixture p
         });
         await bhClient.PostAsJsonAsync("/api/v1/auth/login", new { username = "bh_serv", password = "StrongPassword123!" });
 
-        await bhClient.PostAsJsonAsync("/api/v1/platform/users", new
-        {
-            username = "lo_serv",
-            fullName = "Loan Officer",
-            password = "LoanOfficerPassword123!",
-            role = CooperativeRoles.LoanOfficer
-        });
-        await loClient.PostAsJsonAsync("/api/v1/auth/login", new { username = "lo_serv", password = "LoanOfficerPassword123!" });
+        await TestHostFactory.CreateAndActivateStaffAsync(bhClient, loClient, "lo_serv", "Loan Officer", "LoanOfficerPassword123!", CooperativeRoles.LoanOfficer);
 
-        Assert.Equal(HttpStatusCode.Created, (await bhClient.PostAsJsonAsync("/api/v1/policies/seed-baseline", new { boardResolutionRef = "BR-2026-001" })).StatusCode);
-        Assert.Equal(HttpStatusCode.Created, (await bhClient.PostAsJsonAsync("/api/v1/accounting/coa/load-preset", new { presetName = CoaPresets.CdaMc202224 })).StatusCode);
-        var accounts = await (await bhClient.PostAsync("/api/v1/treasury/accounts/seed-defaults", null)).Content.ReadFromJsonAsync<List<CashBankAccountDto>>();
-        var cashOnHand = accounts!.Single(a => a.AccountCode == "CASH_ON_HAND");
+        var accounts = await TestHostFactory.CompleteOnboardingToLiveAsync(bhClient);
+        var cashOnHand = accounts.Single(a => a.AccountCode == "CASH_ON_HAND");
 
-        Assert.Equal(HttpStatusCode.Created, (await bhClient.PostAsJsonAsync("/api/v1/treasury/receipts", new
+        Assert.Equal(HttpStatusCode.Created, (await bhClient.PostJsonIdempotentAsync("/api/v1/treasury/receipts", new
         {
             cashBankAccountId = cashOnHand.Id,
             businessDate = "2026-01-01",
@@ -67,7 +58,7 @@ public sealed class LendingServicingIntegrationTests(DisposablePostgresFixture p
         })).Content.ReadFromJsonAsync<MemberSummaryDto>();
 
         // Release a ₱10,500 loan on 2026-01-01 (6 months: due Feb 1, Mar 1, Apr 1, May 1, Jun 1, Jul 1)
-        var applied = await (await loClient.PostAsJsonAsync("/api/v1/loans", new
+        var applied = await (await loClient.PostJsonIdempotentAsync("/api/v1/loans", new
         {
             memberId = member!.Id,
             productCode = "REGULAR_LOAN",
@@ -76,8 +67,8 @@ public sealed class LendingServicingIntegrationTests(DisposablePostgresFixture p
             applicationDate = "2026-01-01"
         })).Content.ReadFromJsonAsync<LoanDto>();
 
-        Assert.Equal(HttpStatusCode.OK, (await bhClient.PostAsync($"/api/v1/loans/{applied!.Id}/approve", null)).StatusCode);
-        Assert.Equal(HttpStatusCode.OK, (await bhClient.PostAsJsonAsync($"/api/v1/loans/{applied.Id}/release", new
+        Assert.Equal(HttpStatusCode.OK, (await bhClient.PostIdempotentAsync($"/api/v1/loans/{applied!.Id}/approve")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await bhClient.PostJsonIdempotentAsync($"/api/v1/loans/{applied.Id}/release", new
         {
             cashBankAccountId = cashOnHand.Id,
             releaseDate = "2026-01-01",
@@ -126,7 +117,7 @@ public sealed class LendingServicingIntegrationTests(DisposablePostgresFixture p
         Assert.Equal(HttpStatusCode.OK, bhWaive.StatusCode);
 
         // 3. REST-EX-001 Regression: Missing Board Resolution Ref rejected (422)
-        var badRest = await bhClient.PostAsJsonAsync($"/api/v1/loans/{applied.Id}/restructure", new
+        var badRest = await bhClient.PostJsonIdempotentAsync($"/api/v1/loans/{applied.Id}/restructure", new
         {
             restructureDate = "2026-03-15",
             newTermMonths = 3,
@@ -137,13 +128,13 @@ public sealed class LendingServicingIntegrationTests(DisposablePostgresFixture p
         Assert.Equal(HttpStatusCode.UnprocessableEntity, badRest.StatusCode);
 
         // Restructure ₱10,500 remaining balance for 3 months @ 2%/mo -> exact ₱3,500 principal + ₱210 interest = ₱3,710/mo!
-        var rest1Resp = await bhClient.PostAsJsonAsync($"/api/v1/loans/{applied.Id}/restructure", new
+        var rest1Resp = await bhClient.PostJsonIdempotentAsync($"/api/v1/loans/{applied.Id}/restructure", new
         {
             restructureDate = "2026-03-15",
             newTermMonths = 3,
             newMonthlyInterestRate = 0.02m,
             boardResolutionRef = "BR-2026-REST-01",
-            reason = "REST-EX-001 harvest delay restructure"
+            reason = "Harvest delay restructure"
         });
         Assert.Equal(HttpStatusCode.Created, rest1Resp.StatusCode);
 
@@ -162,7 +153,7 @@ public sealed class LendingServicingIntegrationTests(DisposablePostgresFixture p
         Assert.Equal(6, fullSched.Count(r => r.IsSuperseded));
 
         // Second restructure succeeds; third restructure exceeds MaxRestructures (2) -> 422!
-        var rest2Resp = await bhClient.PostAsJsonAsync($"/api/v1/loans/{applied.Id}/restructure", new
+        var rest2Resp = await bhClient.PostJsonIdempotentAsync($"/api/v1/loans/{applied.Id}/restructure", new
         {
             restructureDate = "2026-04-01",
             newTermMonths = 3,
@@ -172,7 +163,7 @@ public sealed class LendingServicingIntegrationTests(DisposablePostgresFixture p
         });
         Assert.Equal(HttpStatusCode.Created, rest2Resp.StatusCode);
 
-        var rest3Resp = await bhClient.PostAsJsonAsync($"/api/v1/loans/{applied.Id}/restructure", new
+        var rest3Resp = await bhClient.PostJsonIdempotentAsync($"/api/v1/loans/{applied.Id}/restructure", new
         {
             restructureDate = "2026-04-15",
             newTermMonths = 3,

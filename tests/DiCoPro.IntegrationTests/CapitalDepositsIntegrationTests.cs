@@ -32,21 +32,11 @@ public sealed class CapitalDepositsIntegrationTests(DisposablePostgresFixture pg
         });
         await bhClient.PostAsJsonAsync("/api/v1/auth/login", new { username = "bh_cap", password = "StrongPassword123!" });
 
-        await bhClient.PostAsJsonAsync("/api/v1/platform/users", new
-        {
-            username = "cash_cap",
-            fullName = "Cashier",
-            password = "CashierPassword123!",
-            role = CooperativeRoles.Cashier
-        });
-        await cashierClient.PostAsJsonAsync("/api/v1/auth/login", new { username = "cash_cap", password = "CashierPassword123!" });
+        await TestHostFactory.CreateAndActivateStaffAsync(bhClient, cashierClient, "cash_cap", "Cashier", "CashierPassword123!", CooperativeRoles.Cashier);
 
-        // Setup policies, COA, Treasury accounts, and member
-        Assert.Equal(HttpStatusCode.Created, (await bhClient.PostAsJsonAsync("/api/v1/policies/seed-baseline", new { boardResolutionRef = "BR-2026-001" })).StatusCode);
-        Assert.Equal(HttpStatusCode.Created, (await bhClient.PostAsJsonAsync("/api/v1/accounting/coa/load-preset", new { presetName = CoaPresets.CdaMc202224 })).StatusCode);
-        var treasuryResp = await bhClient.PostAsync("/api/v1/treasury/accounts/seed-defaults", null);
-        var accounts = await treasuryResp.Content.ReadFromJsonAsync<List<CashBankAccountDto>>();
-        var cashOnHand = accounts!.Single(a => a.AccountCode == "CASH_ON_HAND");
+        // Complete onboarding to LIVE_OPERATIONS
+        var accounts = await TestHostFactory.CompleteOnboardingToLiveAsync(bhClient);
+        var cashOnHand = accounts.Single(a => a.AccountCode == "CASH_ON_HAND");
 
         var memResp = await bhClient.PostAsJsonAsync("/api/v1/members", new
         {
@@ -63,7 +53,7 @@ public sealed class CapitalDepositsIntegrationTests(DisposablePostgresFixture pg
         var depositTasks = new List<Task<HttpResponseMessage>>();
         for (var i = 0; i < 5; i++)
         {
-            depositTasks.Add(cashierClient.PostAsJsonAsync("/api/v1/capital/deposits", new
+            depositTasks.Add(cashierClient.PostJsonIdempotentAsync("/api/v1/capital/deposits", new
             {
                 memberId = member!.Id,
                 accountType = CapitalAccountTypes.Cbu,
@@ -75,7 +65,7 @@ public sealed class CapitalDepositsIntegrationTests(DisposablePostgresFixture pg
 
         for (var i = 0; i < 2; i++)
         {
-            depositTasks.Add(cashierClient.PostAsJsonAsync("/api/v1/capital/deposits", new
+            depositTasks.Add(cashierClient.PostJsonIdempotentAsync("/api/v1/capital/deposits", new
             {
                 memberId = member!.Id,
                 accountType = CapitalAccountTypes.Savings,
@@ -93,7 +83,7 @@ public sealed class CapitalDepositsIntegrationTests(DisposablePostgresFixture pg
         Assert.Equal(700.00m, memberAccts!.Single(a => a.AccountType == CapitalAccountTypes.Savings).CurrentBalance);
 
         // 2. Overdraft blocked (422)
-        var overdraft = await cashierClient.PostAsJsonAsync("/api/v1/capital/withdrawals", new
+        var overdraft = await cashierClient.PostJsonIdempotentAsync("/api/v1/capital/withdrawals", new
         {
             memberId = member.Id,
             accountType = CapitalAccountTypes.Savings,
@@ -105,7 +95,7 @@ public sealed class CapitalDepositsIntegrationTests(DisposablePostgresFixture pg
         Assert.Equal(HttpStatusCode.UnprocessableEntity, overdraft.StatusCode);
 
         // 3. Maker-checker withdrawal: Cashier requests ₱250 -> Cashier cannot approve (403) -> Branch Head approves (200)
-        var reqResp = await cashierClient.PostAsJsonAsync("/api/v1/capital/withdrawals", new
+        var reqResp = await cashierClient.PostJsonIdempotentAsync("/api/v1/capital/withdrawals", new
         {
             memberId = member.Id,
             accountType = CapitalAccountTypes.Savings,
@@ -118,10 +108,10 @@ public sealed class CapitalDepositsIntegrationTests(DisposablePostgresFixture pg
         var wdReq = await reqResp.Content.ReadFromJsonAsync<WithdrawalRequestDto>();
         Assert.Equal("PENDING_APPROVAL", wdReq!.Status);
 
-        var selfApprove = await cashierClient.PostAsync($"/api/v1/capital/withdrawals/{wdReq.Id}/approve", null);
+        var selfApprove = await cashierClient.PostIdempotentAsync($"/api/v1/capital/withdrawals/{wdReq.Id}/approve");
         Assert.Equal(HttpStatusCode.Forbidden, selfApprove.StatusCode);
 
-        var bhApprove = await bhClient.PostAsync($"/api/v1/capital/withdrawals/{wdReq.Id}/approve", null);
+        var bhApprove = await bhClient.PostIdempotentAsync($"/api/v1/capital/withdrawals/{wdReq.Id}/approve");
         Assert.Equal(HttpStatusCode.OK, bhApprove.StatusCode);
 
         // 4. Verify balances (CBU=1000, Savings=450, Cash=1450) and exact GL + Subledger parity (0.00 variance)

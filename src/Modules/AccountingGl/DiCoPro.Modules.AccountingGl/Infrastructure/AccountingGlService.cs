@@ -256,6 +256,7 @@ public sealed class AccountingGlService(
         CancellationToken cancellationToken)
     {
         actorContext.RequireRole(CooperativeRoles.Bookkeeper, CooperativeRoles.BranchHead, CooperativeRoles.SystemAdmin);
+        await tenancyService.RequireLiveOrPilotAllowedAsync(allowPilot: false, cancellationToken);
         CoaPresetCatalog.ValidateBalancedLines(lines);
 
         await unitOfWork.BeginTransactionAsync(cancellationToken);
@@ -303,6 +304,7 @@ public sealed class AccountingGlService(
     public async Task<JournalEntryDto> PostDraftJournalAsync(Guid journalId, CancellationToken cancellationToken)
     {
         var approver = actorContext.RequireRole(CooperativeRoles.Bookkeeper, CooperativeRoles.BranchHead, CooperativeRoles.AuditOversight, CooperativeRoles.SystemAdmin);
+        await tenancyService.RequireLiveOrPilotAllowedAsync(allowPilot: false, cancellationToken);
         await unitOfWork.BeginTransactionAsync(cancellationToken);
         try
         {
@@ -354,6 +356,7 @@ public sealed class AccountingGlService(
     public async Task<JournalEntryDto> ReversePostedJournalAsync(Guid journalId, string reason, CancellationToken cancellationToken)
     {
         var actor = actorContext.RequireRole(CooperativeRoles.Bookkeeper, CooperativeRoles.BranchHead, CooperativeRoles.SystemAdmin);
+        await tenancyService.RequireLiveOrPilotAllowedAsync(allowPilot: false, cancellationToken);
         if (string.IsNullOrWhiteSpace(reason))
         {
             throw new DomainRuleException("REVERSAL_REASON_REQUIRED", "Reversal reason is required.");
@@ -462,6 +465,7 @@ public sealed class AccountingGlService(
 
     public async Task<TrialBalanceReportDto> GetTrialBalanceAsync(CancellationToken cancellationToken)
     {
+        actorContext.RequireRole(CooperativeRoles.Bookkeeper, CooperativeRoles.BranchHead, CooperativeRoles.AuditOversight, CooperativeRoles.SystemAdmin);
         await unitOfWork.OpenAsync(cancellationToken);
         await using var cmd = unitOfWork.Connection.CreateCommand();
         cmd.Transaction = unitOfWork.CurrentTransaction;

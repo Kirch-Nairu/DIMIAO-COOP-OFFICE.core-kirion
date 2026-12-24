@@ -29,14 +29,7 @@ public sealed class MembershipAndPrivacyIntegrationTests(DisposablePostgresFixtu
         });
         await bhClient.PostAsJsonAsync("/api/v1/auth/login", new { username = "bh_mem", password = "StrongPassword123!" });
 
-        await bhClient.PostAsJsonAsync("/api/v1/platform/users", new
-        {
-            username = "cash_mem",
-            fullName = "Cashier",
-            password = "CashierPassword123!",
-            role = CooperativeRoles.Cashier
-        });
-        await cashierClient.PostAsJsonAsync("/api/v1/auth/login", new { username = "cash_mem", password = "CashierPassword123!" });
+        await TestHostFactory.CreateAndActivateStaffAsync(bhClient, cashierClient, "cash_mem", "Cashier", "CashierPassword123!", CooperativeRoles.Cashier);
 
         // Seed baseline MIGS policy
         var seedPolicy = await bhClient.PostAsJsonAsync("/api/v1/policies/seed-baseline", new { boardResolutionRef = "BR-2026-001" });

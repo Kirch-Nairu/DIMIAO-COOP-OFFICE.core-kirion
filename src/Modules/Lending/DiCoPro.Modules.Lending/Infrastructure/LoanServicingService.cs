@@ -72,6 +72,7 @@ public sealed class LoanServicingService(
     public async Task<IReadOnlyList<PenaltyReviewDto>> GeneratePenaltySuggestionsAsync(DateOnly asOfDate, CancellationToken cancellationToken)
     {
         var actor = actorContext.RequireRole(CooperativeRoles.LoanOfficer, CooperativeRoles.BranchHead, CooperativeRoles.Bookkeeper, CooperativeRoles.SystemAdmin);
+        await tenancyService.RequireLiveOrPilotAllowedAsync(allowPilot: false, cancellationToken);
         await unitOfWork.BeginTransactionAsync(cancellationToken);
         try
         {
@@ -212,6 +213,7 @@ public sealed class LoanServicingService(
         var approver = dec == "WAIVED"
             ? actorContext.RequireRole(CooperativeRoles.BranchHead, CooperativeRoles.AuditOversight, CooperativeRoles.SystemAdmin)
             : actorContext.RequireRole(CooperativeRoles.LoanOfficer, CooperativeRoles.BranchHead, CooperativeRoles.SystemAdmin);
+        await tenancyService.RequireLiveOrPilotAllowedAsync(allowPilot: false, cancellationToken);
 
         if (string.IsNullOrWhiteSpace(reason))
         {
@@ -318,6 +320,7 @@ public sealed class LoanServicingService(
     public async Task<LoanRestructureDto> RestructureLoanAsync(RestructureLoanCommand command, CancellationToken cancellationToken)
     {
         var approver = actorContext.RequireRole(CooperativeRoles.BranchHead, CooperativeRoles.SystemAdmin);
+        await tenancyService.RequireLiveOrPilotAllowedAsync(allowPilot: false, cancellationToken);
         if (string.IsNullOrWhiteSpace(command.BoardResolutionRef))
         {
             throw new DomainRuleException("BOARD_RESOLUTION_REQUIRED", "Loan restructure requires a Board Resolution Reference.");

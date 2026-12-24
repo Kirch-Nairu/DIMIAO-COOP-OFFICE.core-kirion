@@ -7,7 +7,10 @@ public static class PasswordHasher
 {
     private const int SaltSize = 16;
     private const int KeySize = 32;
-    private const int Iterations = 100_000;
+    public const int Iterations = 210_000;
+
+    // Pre-computed dummy hash for constant-time verification when a username is not found (prevents timing enumeration)
+    private static readonly string DummyEncodedHash = HashPassword("DummyTimingEqualizerPassword!2026");
 
     public static string HashPassword(string password)
     {
@@ -29,7 +32,7 @@ public static class PasswordHasher
             return false;
         }
 
-        if (!int.TryParse(parts[1], out var iterations))
+        if (!int.TryParse(parts[1], out var iterations) || iterations < 100_000)
         {
             return false;
         }
@@ -39,6 +42,9 @@ public static class PasswordHasher
         var actual = Rfc2898DeriveBytes.Pbkdf2(password, salt, iterations, HashAlgorithmName.SHA512, expected.Length);
         return CryptographicOperations.FixedTimeEquals(actual, expected);
     }
+
+    public static void RunConstantTimeDummyVerify(string password) =>
+        _ = VerifyPassword(password ?? string.Empty, DummyEncodedHash);
 
     public static string GenerateSecureToken() =>
         Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();

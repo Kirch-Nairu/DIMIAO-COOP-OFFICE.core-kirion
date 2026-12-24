@@ -38,6 +38,10 @@ public sealed class MembershipModuleInstaller : IModuleInstaller
         group.MapGet("/{id:guid}", async (Guid id, bool? unmaskPii, string? reason, MembershipService svc, CancellationToken ct) =>
             Results.Ok(await svc.GetMemberProfileAsync(id, unmaskPii ?? false, reason, ct)));
 
+        // Preferred RA 10173 PII reveal endpoint keeping business justification out of URL query strings
+        group.MapPost("/{id:guid}/reveal-pii", async (Guid id, RevealPiiRequest req, MembershipService svc, CancellationToken ct) =>
+            Results.Ok(await svc.GetMemberProfileAsync(id, includeUnmaskedPii: true, req.Reason, ct)));
+
         group.MapGet("/{id:guid}/seminars", async (Guid id, MembershipService svc, CancellationToken ct) =>
             Results.Ok(await svc.ListMemberSeminarsAsync(id, ct)));
 
@@ -131,6 +135,7 @@ public sealed class MembershipModuleInstaller : IModuleInstaller
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
+    public sealed record RevealPiiRequest(string Reason);
     public sealed record RecordSeminarRequest(string SeminarTitle, string SeminarCategory, DateOnly? SeminarDate, decimal Hours, string? Venue);
     public sealed record RecordActivityRequest(DateOnly? ActivityDate, string ActivityType, string Description);
 }

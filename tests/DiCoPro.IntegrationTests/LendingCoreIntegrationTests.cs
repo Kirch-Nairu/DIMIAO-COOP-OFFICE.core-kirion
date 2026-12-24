@@ -35,31 +35,14 @@ public sealed class LendingCoreIntegrationTests(DisposablePostgresFixture pg)
         });
         await bhClient.PostAsJsonAsync("/api/v1/auth/login", new { username = "bh_lend", password = "StrongPassword123!" });
 
-        await bhClient.PostAsJsonAsync("/api/v1/platform/users", new
-        {
-            username = "lo_lend",
-            fullName = "Loan Officer",
-            password = "LoanOfficerPassword123!",
-            role = CooperativeRoles.LoanOfficer
-        });
-        await loClient.PostAsJsonAsync("/api/v1/auth/login", new { username = "lo_lend", password = "LoanOfficerPassword123!" });
+        await TestHostFactory.CreateAndActivateStaffAsync(bhClient, loClient, "lo_lend", "Loan Officer", "LoanOfficerPassword123!", CooperativeRoles.LoanOfficer);
+        await TestHostFactory.CreateAndActivateStaffAsync(bhClient, bkClient, "bk_lend", "Bookkeeper", "BookkeeperPassword123!", CooperativeRoles.Bookkeeper);
 
-        await bhClient.PostAsJsonAsync("/api/v1/platform/users", new
-        {
-            username = "bk_lend",
-            fullName = "Bookkeeper",
-            password = "BookkeeperPassword123!",
-            role = CooperativeRoles.Bookkeeper
-        });
-        await bkClient.PostAsJsonAsync("/api/v1/auth/login", new { username = "bk_lend", password = "BookkeeperPassword123!" });
+        // Complete onboarding to LIVE_OPERATIONS & fund Cash on Hand with ₱100,000
+        var accounts = await TestHostFactory.CompleteOnboardingToLiveAsync(bhClient, bkClient);
+        var cashOnHand = accounts.Single(a => a.AccountCode == "CASH_ON_HAND");
 
-        // Setup baseline policies, COA, Treasury (fund Cash on Hand with ₱100,000), and Member
-        Assert.Equal(HttpStatusCode.Created, (await bhClient.PostAsJsonAsync("/api/v1/policies/seed-baseline", new { boardResolutionRef = "BR-2026-001" })).StatusCode);
-        Assert.Equal(HttpStatusCode.Created, (await bhClient.PostAsJsonAsync("/api/v1/accounting/coa/load-preset", new { presetName = CoaPresets.CdaMc202224 })).StatusCode);
-        var accounts = await (await bhClient.PostAsync("/api/v1/treasury/accounts/seed-defaults", null)).Content.ReadFromJsonAsync<List<CashBankAccountDto>>();
-        var cashOnHand = accounts!.Single(a => a.AccountCode == "CASH_ON_HAND");
-
-        Assert.Equal(HttpStatusCode.Created, (await bhClient.PostAsJsonAsync("/api/v1/treasury/receipts", new
+        Assert.Equal(HttpStatusCode.Created, (await bhClient.PostJsonIdempotentAsync("/api/v1/treasury/receipts", new
         {
             cashBankAccountId = cashOnHand.Id,
             businessDate = "2026-07-01",
@@ -85,22 +68,22 @@ public sealed class LendingCoreIntegrationTests(DisposablePostgresFixture pg)
 
         foreach (var principal in principals)
         {
-            var appResp = await loClient.PostAsJsonAsync("/api/v1/loans", new
+            var appResp = await loClient.PostJsonIdempotentAsync("/api/v1/loans", new
             {
                 memberId = member!.Id,
                 productCode = "REGULAR_LOAN",
                 principalAmount = principal,
-                purpose = $"Golden workbook sample {principal:N0}",
+                purpose = $"Standard member loan {principal:N0}",
                 applicationDate = "2026-07-01"
             });
             Assert.Equal(HttpStatusCode.Created, appResp.StatusCode);
             var applied = await appResp.Content.ReadFromJsonAsync<LoanDto>();
 
             // Maker self-approval denied (403); Branch Head approves (200)
-            Assert.Equal(HttpStatusCode.Forbidden, (await loClient.PostAsync($"/api/v1/loans/{applied!.Id}/approve", null)).StatusCode);
-            Assert.Equal(HttpStatusCode.OK, (await bhClient.PostAsync($"/api/v1/loans/{applied.Id}/approve", null)).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await loClient.PostIdempotentAsync($"/api/v1/loans/{applied!.Id}/approve")).StatusCode);
+            Assert.Equal(HttpStatusCode.OK, (await bhClient.PostIdempotentAsync($"/api/v1/loans/{applied.Id}/approve")).StatusCode);
 
-            var relResp = await bhClient.PostAsJsonAsync($"/api/v1/loans/{applied.Id}/release", new
+            var relResp = await bhClient.PostJsonIdempotentAsync($"/api/v1/loans/{applied.Id}/release", new
             {
                 cashBankAccountId = cashOnHand.Id,
                 releaseDate = "2026-07-01",
@@ -172,8 +155,8 @@ public sealed class LendingCoreIntegrationTests(DisposablePostgresFixture pg)
         // Two concurrent ₱500 payments serialize cleanly via FOR UPDATE
         var cTasks = new[]
         {
-            bhClient.PostAsJsonAsync($"/api/v1/loans/{loanEx001.Id}/payments", new { cashBankAccountId = cashOnHand.Id, businessDate = "2026-08-15", amount = 500.00m, orRef = "OR-CONC-1" }),
-            bhClient.PostAsJsonAsync($"/api/v1/loans/{loanEx001.Id}/payments", new { cashBankAccountId = cashOnHand.Id, businessDate = "2026-08-15", amount = 500.00m, orRef = "OR-CONC-2" })
+            bhClient.PostJsonIdempotentAsync($"/api/v1/loans/{loanEx001.Id}/payments", new { cashBankAccountId = cashOnHand.Id, businessDate = "2026-08-15", amount = 500.00m, orRef = "OR-CONC-1" }),
+            bhClient.PostJsonIdempotentAsync($"/api/v1/loans/{loanEx001.Id}/payments", new { cashBankAccountId = cashOnHand.Id, businessDate = "2026-08-15", amount = 500.00m, orRef = "OR-CONC-2" })
         };
         var cResults = await Task.WhenAll(cTasks);
         Assert.All(cResults, r => Assert.Equal(HttpStatusCode.Created, r.StatusCode));

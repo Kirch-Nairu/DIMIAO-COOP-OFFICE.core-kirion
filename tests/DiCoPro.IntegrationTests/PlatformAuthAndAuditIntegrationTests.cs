@@ -111,7 +111,7 @@ public sealed class PlatformAuthAndAuditIntegrationTests(DisposablePostgresFixtu
         var meAfterLogout = await client.GetAsync("/api/v1/auth/me");
         Assert.Equal(HttpStatusCode.Unauthorized, meAfterLogout.StatusCode);
 
-        // 6. Login as Cashier -> denied access to /api/v1/audit/events and /api/v1/platform/users (403 Forbidden)
+        // 6. Login as Cashier -> must_change_password blocks ops (403) until changed -> then RBAC still denies /audit and /users (403)
         using var cashierClient = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
         var cashierLogin = await cashierClient.PostAsJsonAsync("/api/v1/auth/login", new
         {
@@ -120,12 +120,23 @@ public sealed class PlatformAuthAndAuditIntegrationTests(DisposablePostgresFixtu
         });
         Assert.Equal(HttpStatusCode.OK, cashierLogin.StatusCode);
 
+        // Before password change, even general endpoints return 403 PASSWORD_CHANGE_REQUIRED
+        var blockedBeforeChange = await cashierClient.GetAsync("/api/v1/platform/office");
+        Assert.Equal(HttpStatusCode.Forbidden, blockedBeforeChange.StatusCode);
+
+        var pwdChange = await cashierClient.PostAsJsonAsync("/api/v1/auth/change-password", new
+        {
+            currentPassword = "CashierPassword123!",
+            newPassword = "CashierPasswordNew1!"
+        });
+        Assert.Equal(HttpStatusCode.NoContent, pwdChange.StatusCode);
+
         var deniedAudit = await cashierClient.GetAsync("/api/v1/audit/events");
         Assert.Equal(HttpStatusCode.Forbidden, deniedAudit.StatusCode);
         var deniedUsers = await cashierClient.GetAsync("/api/v1/platform/users");
         Assert.Equal(HttpStatusCode.Forbidden, deniedUsers.StatusCode);
 
-        // 7. Brute-force lockout after 5 wrong passwords on a dedicated user
+        // 7. Brute-force lockout after 5 wrong passwords on a dedicated user (uniform error prevents enumeration)
         using var bruteClient = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
         for (var i = 0; i < 5; i++)
         {
@@ -133,10 +144,10 @@ public sealed class PlatformAuthAndAuditIntegrationTests(DisposablePostgresFixtu
             Assert.Equal(HttpStatusCode.Unauthorized, bad.StatusCode);
         }
 
-        var lockedAttempt = await bruteClient.PostAsJsonAsync("/api/v1/auth/login", new { username = "cashier_v2", password = "CashierPassword123!" });
+        var lockedAttempt = await bruteClient.PostAsJsonAsync("/api/v1/auth/login", new { username = "cashier_v2", password = "CashierPasswordNew1!" });
         Assert.Equal(HttpStatusCode.Unauthorized, lockedAttempt.StatusCode);
         var lockedBody = await lockedAttempt.Content.ReadAsStringAsync();
-        Assert.Contains("locked", lockedBody, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Invalid username or password", lockedBody, StringComparison.OrdinalIgnoreCase);
 
         // 8. Database-level immutability proof: dicopro_app CANNOT UPDATE or DELETE audit.audit_events
         await using var appConn = new NpgsqlConnection(db.AppConnectionString);

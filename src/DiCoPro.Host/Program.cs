@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using DiCoPro.BuildingBlocks;
 using DiCoPro.Host.Infrastructure;
 using DiCoPro.Host.Operations;
@@ -7,10 +8,13 @@ using DiCoPro.Modules.AccountingGl;
 using DiCoPro.Modules.AuditPrivacy;
 using DiCoPro.Modules.AuditPrivacy.Contracts;
 using DiCoPro.Modules.CapitalDeposits;
+using DiCoPro.Modules.CapitalDeposits.Contracts;
 using DiCoPro.Modules.CommercialPatronage;
 using DiCoPro.Modules.Documents;
 using DiCoPro.Modules.Lending;
+using DiCoPro.Modules.Lending.Contracts;
 using DiCoPro.Modules.Membership;
+using DiCoPro.Modules.Membership.Contracts;
 using DiCoPro.Modules.PlatformTenancy;
 using DiCoPro.Modules.PolicyRules;
 using DiCoPro.Modules.Treasury;
@@ -107,6 +111,11 @@ if (verifyIdx >= 0 && verifyIdx + 1 < args.Length)
 }
 
 var pgOptions = app.Services.GetRequiredService<PostgresConnectionOptions>();
+if (!Regex.IsMatch(pgOptions.AppRoleName, "^[a-zA-Z_][a-zA-Z0-9_]*$"))
+{
+    throw new InvalidOperationException($"Invalid PostgreSQL app role identifier '{pgOptions.AppRoleName}'.");
+}
+
 if (pgOptions.AutoMigrateOnStartup && !string.IsNullOrWhiteSpace(pgOptions.MigrationConnectionString))
 {
     await using var migrationConnection = new NpgsqlConnection(pgOptions.MigrationConnectionString);
@@ -123,6 +132,11 @@ app.Use(async (context, next) =>
     try
     {
         await next();
+    }
+    catch (MfaChallengeRequiredException ex)
+    {
+        context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+        await context.Response.WriteAsJsonAsync(new { error = "MFA_REQUIRED", message = ex.Message });
     }
     catch (UnauthorizedAccessException ex)
     {
@@ -192,6 +206,20 @@ foreach (var installer in moduleInstallers.OrderBy(m => m.MigrationOrder))
 {
     installer.MapEndpoints(api);
 }
+
+// Server-authoritative MIGS evaluation combining Membership seminars, Capital CBU, and Lending delinquency
+api.MapGet("/members/{id:guid}/migs-advisory", async (
+    Guid id,
+    IMembershipService membershipSvc,
+    ICapitalDepositsService capitalSvc,
+    ILendingService lendingSvc,
+    IBusinessClock clock,
+    CancellationToken ct) =>
+{
+    var cbu = await capitalSvc.GetMemberBalanceAsync(id, CapitalAccountTypes.Cbu, ct);
+    var maxDpd = await lendingSvc.GetMemberMaxPastDueDaysAsync(id, clock.BusinessDate, ct);
+    return Results.Ok(await membershipSvc.EvaluateMigsAdvisoryAsync(id, cbu, maxDpd, ct));
+});
 
 var migrationGroup = api.MapGroup("/migration");
 

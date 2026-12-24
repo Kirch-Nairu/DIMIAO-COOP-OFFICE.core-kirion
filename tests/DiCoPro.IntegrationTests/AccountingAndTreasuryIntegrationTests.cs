@@ -31,29 +31,16 @@ public sealed class AccountingAndTreasuryIntegrationTests(DisposablePostgresFixt
         });
         await bhClient.PostAsJsonAsync("/api/v1/auth/login", new { username = "bh_acct", password = "StrongPassword123!" });
 
-        await bhClient.PostAsJsonAsync("/api/v1/platform/users", new
-        {
-            username = "bk_acct",
-            fullName = "Bookkeeper",
-            password = "BookkeeperPassword123!",
-            role = CooperativeRoles.Bookkeeper
-        });
-        await bkClient.PostAsJsonAsync("/api/v1/auth/login", new { username = "bk_acct", password = "BookkeeperPassword123!" });
+        await TestHostFactory.CreateAndActivateStaffAsync(bhClient, bkClient, "bk_acct", "Bookkeeper", "BookkeeperPassword123!", CooperativeRoles.Bookkeeper);
 
-        // 1. Load CDA MC 2022-24 preset & seed 1:1 Treasury Cash/Bank accounts
-        var coaResp = await bhClient.PostAsJsonAsync("/api/v1/accounting/coa/load-preset", new { presetName = CoaPresets.CdaMc202224 });
-        Assert.Equal(HttpStatusCode.Created, coaResp.StatusCode);
-
-        var accountsResp = await bhClient.PostAsync("/api/v1/treasury/accounts/seed-defaults", null);
-        Assert.Equal(HttpStatusCode.Created, accountsResp.StatusCode);
-        var accounts = await accountsResp.Content.ReadFromJsonAsync<List<CashBankAccountDto>>();
-        Assert.NotNull(accounts);
+        // 1. Complete onboarding to LIVE_OPERATIONS (COA + Treasury defaults + Pilot + Lock)
+        var accounts = await TestHostFactory.CompleteOnboardingToLiveAsync(bhClient, bkClient);
 
         var cashOnHand = accounts.Single(a => a.AccountCode == "CASH_ON_HAND");
         var bankGeneral = accounts.Single(a => a.AccountCode == "BANK_GENERAL");
 
-        // 2. Receive ₱6,300 cash on hand (mirrors V2 workbook CR-EX-001..004 total)
-        var recResp = await bhClient.PostAsJsonAsync("/api/v1/treasury/receipts", new
+        // 2. Receive ₱6,300 cash on hand
+        var recResp = await bhClient.PostJsonIdempotentAsync("/api/v1/treasury/receipts", new
         {
             cashBankAccountId = cashOnHand.Id,
             businessDate = "2026-07-01",
@@ -65,26 +52,26 @@ public sealed class AccountingAndTreasuryIntegrationTests(DisposablePostgresFixt
         });
         Assert.Equal(HttpStatusCode.Created, recResp.StatusCode);
 
-        // 3. Workbook Golden Regression: BANK-EX-001 (₱2,700) + BANK-EX-002 (₱1,800) = ₱4,500 Cash -> Bank transfers
-        var t1 = await bhClient.PostAsJsonAsync("/api/v1/treasury/transfers", new
+        // 3. Inter-account Cash -> Bank transfers (₱2,700 + ₱1,800 = ₱4,500)
+        var t1 = await bhClient.PostJsonIdempotentAsync("/api/v1/treasury/transfers", new
         {
             fromAccountId = cashOnHand.Id,
             toAccountId = bankGeneral.Id,
             businessDate = "2026-01-07",
             amount = 2700.00m,
-            slipRef = "DEP-EX-001",
-            remarks = "BANK-EX-001 Cash deposit to Bank - General"
+            slipRef = "DEP-001",
+            remarks = "Cash deposit to Bank - General"
         });
         Assert.Equal(HttpStatusCode.Created, t1.StatusCode);
 
-        var t2 = await bhClient.PostAsJsonAsync("/api/v1/treasury/transfers", new
+        var t2 = await bhClient.PostJsonIdempotentAsync("/api/v1/treasury/transfers", new
         {
             fromAccountId = cashOnHand.Id,
             toAccountId = bankGeneral.Id,
             businessDate = "2026-07-02",
             amount = 1800.00m,
-            slipRef = "DEP-EX-002",
-            remarks = "BANK-EX-002 Cash deposit to Bank - General"
+            slipRef = "DEP-002",
+            remarks = "Second cash deposit to Bank - General"
         });
         Assert.Equal(HttpStatusCode.Created, t2.StatusCode);
 
@@ -100,7 +87,7 @@ public sealed class AccountingAndTreasuryIntegrationTests(DisposablePostgresFixt
         Assert.True(parity.AllSubledgersReconciled);
 
         // 4. Unbalanced manual JV rejected (422)
-        var badJv = await bkClient.PostAsJsonAsync("/api/v1/accounting/journals/manual", new
+        var badJv = await bkClient.PostJsonIdempotentAsync("/api/v1/accounting/journals/manual", new
         {
             businessDate = "2026-07-10",
             description = "Broken unbalanced entry",
@@ -113,7 +100,7 @@ public sealed class AccountingAndTreasuryIntegrationTests(DisposablePostgresFixt
         Assert.Equal(HttpStatusCode.UnprocessableEntity, badJv.StatusCode);
 
         // 5. Balanced manual draft JV -> maker self-post denied (403) -> Branch Head posts -> Reverse symmetrically
-        var draftJvResp = await bkClient.PostAsJsonAsync("/api/v1/accounting/journals/manual", new
+        var draftJvResp = await bkClient.PostJsonIdempotentAsync("/api/v1/accounting/journals/manual", new
         {
             businessDate = "2026-07-10",
             description = "Office electric bill accrual",
@@ -127,13 +114,13 @@ public sealed class AccountingAndTreasuryIntegrationTests(DisposablePostgresFixt
         var draftJv = await draftJvResp.Content.ReadFromJsonAsync<JournalEntryDto>();
         Assert.Equal("DRAFT", draftJv!.Status);
 
-        var selfPost = await bkClient.PostAsync($"/api/v1/accounting/journals/{draftJv.Id}/post", null);
+        var selfPost = await bkClient.PostIdempotentAsync($"/api/v1/accounting/journals/{draftJv.Id}/post");
         Assert.Equal(HttpStatusCode.Forbidden, selfPost.StatusCode);
 
-        var postOk = await bhClient.PostAsync($"/api/v1/accounting/journals/{draftJv.Id}/post", null);
+        var postOk = await bhClient.PostIdempotentAsync($"/api/v1/accounting/journals/{draftJv.Id}/post");
         Assert.Equal(HttpStatusCode.OK, postOk.StatusCode);
 
-        var revResp = await bkClient.PostAsJsonAsync($"/api/v1/accounting/journals/{draftJv.Id}/reverse", new { reason = "Duplicate bill accrual" });
+        var revResp = await bkClient.PostJsonIdempotentAsync($"/api/v1/accounting/journals/{draftJv.Id}/reverse", new { reason = "Duplicate bill accrual" });
         Assert.Equal(HttpStatusCode.Created, revResp.StatusCode);
 
         var tbAfterRev = await bkClient.GetFromJsonAsync<TrialBalanceReportDto>("/api/v1/accounting/trial-balance");

@@ -27,7 +27,8 @@ public sealed record AuthenticatedActor(
     string Username,
     string FullName,
     string Role,
-    Guid SessionId)
+    Guid SessionId,
+    bool MustChangePassword = false)
 {
     public bool IsInRole(params string[] roles) =>
         roles.Any(r => string.Equals(r, Role, StringComparison.OrdinalIgnoreCase));
@@ -74,5 +75,7 @@ public sealed class ConflictOperationException(string code, string message) : Ex
 {
     public string Code { get; } = code;
 }
+
+public sealed class MfaChallengeRequiredException(string message) : Exception(message);
 
 public sealed class NotFoundDomainException(string message) : Exception(message);

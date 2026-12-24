@@ -39,35 +39,51 @@ public sealed class PlatformTenancyModuleInstaller : IModuleInstaller
 
         auth.MapPost("/login", async (LoginRequest req, HttpContext http, PlatformTenancyService svc, CancellationToken ct) =>
         {
-            var result = await svc.LoginAsync(req.Username, req.Password, http.Connection.RemoteIpAddress?.ToString(), ct);
-            http.Response.Cookies.Append(SessionCookieName, result.RawSessionToken, new CookieOptions
-            {
-                HttpOnly = true,
-                SameSite = SameSiteMode.Strict,
-                Secure = http.Request.IsHttps,
-                Path = "/"
-            });
+            var result = await svc.LoginAsync(req.Username, req.Password, http.Connection.RemoteIpAddress?.ToString(), ct, req.TotpCode, req.RecoveryCode);
+            http.Response.Cookies.Append(SessionCookieName, result.RawSessionToken, BuildSessionCookieOptions(http));
             return Results.Ok(new
             {
                 result.Actor.UserId,
                 result.Actor.Username,
                 result.Actor.FullName,
                 result.Actor.Role,
-                result.MustChangePassword
+                result.MustChangePassword,
+                result.MfaEnabled
             });
+        });
+
+        auth.MapPost("/change-password", async (ChangePasswordRequest req, PlatformTenancyService svc, CancellationToken ct) =>
+        {
+            await svc.ChangeOwnPasswordAsync(req.CurrentPassword, req.NewPassword, ct);
+            return Results.NoContent();
+        });
+
+        auth.MapPost("/mfa/setup", async (PlatformTenancyService svc, CancellationToken ct) =>
+            Results.Ok(await svc.BeginTotpEnrollmentAsync(ct)));
+
+        auth.MapPost("/mfa/verify", async (VerifyTotpRequest req, PlatformTenancyService svc, CancellationToken ct) =>
+        {
+            await svc.ConfirmTotpEnrollmentAsync(req.TotpCode, ct);
+            return Results.NoContent();
+        });
+
+        auth.MapPost("/mfa/disable", async (DisableTotpRequest req, PlatformTenancyService svc, CancellationToken ct) =>
+        {
+            await svc.DisableTotpMfaAsync(req.CurrentPassword, req.TotpCode, ct);
+            return Results.NoContent();
         });
 
         auth.MapPost("/logout", async (HttpContext http, PlatformTenancyService svc, CancellationToken ct) =>
         {
             await svc.LogoutAsync(ct);
-            http.Response.Cookies.Delete(SessionCookieName, new CookieOptions { Path = "/" });
+            http.Response.Cookies.Delete(SessionCookieName, BuildSessionCookieOptions(http));
             return Results.NoContent();
         });
 
         auth.MapGet("/me", (IActorContext actorContext) =>
         {
             var actor = actorContext.RequireAuthenticated();
-            return Results.Ok(new { actor.UserId, actor.Username, actor.FullName, actor.Role });
+            return Results.Ok(new { actor.UserId, actor.Username, actor.FullName, actor.Role, actor.MustChangePassword });
         });
 
         var platform = endpoints.MapGroup("/platform");
@@ -121,9 +137,12 @@ public sealed class PlatformTenancyModuleInstaller : IModuleInstaller
                 onboarding_state TEXT NOT NULL,
                 small_branch_override_enabled BOOLEAN NOT NULL DEFAULT FALSE,
                 cut_off_date DATE NULL,
+                cutoff_prepared_by_user_id UUID NULL,
                 enabled_modules_jsonb JSONB NOT NULL,
                 updated_at_utc TIMESTAMPTZ NOT NULL
             );
+
+            ALTER TABLE platform.office_profiles ADD COLUMN IF NOT EXISTS cutoff_prepared_by_user_id UUID NULL;
 
             CREATE TABLE IF NOT EXISTS platform.staff_users (
                 id UUID PRIMARY KEY,
@@ -135,8 +154,17 @@ public sealed class PlatformTenancyModuleInstaller : IModuleInstaller
                 must_change_password BOOLEAN NOT NULL DEFAULT FALSE,
                 failed_login_count INT NOT NULL DEFAULT 0,
                 locked_until_utc TIMESTAMPTZ NULL,
+                totp_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+                totp_secret_base32 TEXT NULL,
+                totp_last_used_step BIGINT NULL,
+                totp_recovery_hashes_jsonb JSONB NULL,
                 created_at_utc TIMESTAMPTZ NOT NULL
             );
+
+            ALTER TABLE platform.staff_users ADD COLUMN IF NOT EXISTS totp_enabled BOOLEAN NOT NULL DEFAULT FALSE;
+            ALTER TABLE platform.staff_users ADD COLUMN IF NOT EXISTS totp_secret_base32 TEXT NULL;
+            ALTER TABLE platform.staff_users ADD COLUMN IF NOT EXISTS totp_last_used_step BIGINT NULL;
+            ALTER TABLE platform.staff_users ADD COLUMN IF NOT EXISTS totp_recovery_hashes_jsonb JSONB NULL;
 
             CREATE TABLE IF NOT EXISTS platform.sessions (
                 id UUID PRIMARY KEY,
@@ -156,16 +184,19 @@ public sealed class PlatformTenancyModuleInstaller : IModuleInstaller
                 actor_user_id UUID NOT NULL REFERENCES platform.staff_users(id),
                 endpoint TEXT NOT NULL,
                 request_hash TEXT NOT NULL,
-                response_status INT NOT NULL,
-                response_body_jsonb JSONB NOT NULL,
+                status TEXT NOT NULL DEFAULT 'COMPLETED' CHECK (status IN ('IN_PROGRESS', 'COMPLETED')),
+                response_status INT NULL,
+                response_content_type TEXT NOT NULL DEFAULT 'application/json',
+                response_body_text TEXT NULL,
                 created_at_utc TIMESTAMPTZ NOT NULL,
                 PRIMARY KEY (idempotency_key, actor_user_id, endpoint)
             );
 
             GRANT USAGE ON SCHEMA platform TO "{appRoleName}";
             GRANT SELECT, INSERT, UPDATE ON platform.office_profiles, platform.staff_users, platform.sessions TO "{appRoleName}";
-            GRANT SELECT, INSERT ON platform.idempotency_keys TO "{appRoleName}";
-            REVOKE DELETE, TRUNCATE ON platform.office_profiles, platform.staff_users, platform.sessions, platform.idempotency_keys FROM "{appRoleName}";
+            GRANT SELECT, INSERT, UPDATE, DELETE ON platform.idempotency_keys TO "{appRoleName}";
+            REVOKE DELETE, TRUNCATE ON platform.office_profiles, platform.staff_users, platform.sessions FROM "{appRoleName}";
+            REVOKE TRUNCATE ON platform.idempotency_keys FROM "{appRoleName}";
             """;
 
         await using var cmd = migrationConnection.CreateCommand();
@@ -173,8 +204,20 @@ public sealed class PlatformTenancyModuleInstaller : IModuleInstaller
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
+    private static CookieOptions BuildSessionCookieOptions(HttpContext http) =>
+        new()
+        {
+            HttpOnly = true,
+            SameSite = SameSiteMode.Strict,
+            Secure = http.Request.IsHttps,
+            Path = "/"
+        };
+
     public sealed record BootstrapAdminRequest(string Username, string FullName, string Password, string? Role);
-    public sealed record LoginRequest(string Username, string Password);
+    public sealed record LoginRequest(string Username, string Password, string? TotpCode = null, string? RecoveryCode = null);
+    public sealed record ChangePasswordRequest(string CurrentPassword, string NewPassword);
+    public sealed record VerifyTotpRequest(string TotpCode);
+    public sealed record DisableTotpRequest(string CurrentPassword, string? TotpCode = null);
     public sealed record CreateStaffUserRequest(string Username, string FullName, string Password, string Role);
     public sealed record SaveOfficeProfileRequest(
         string CooperativeName,

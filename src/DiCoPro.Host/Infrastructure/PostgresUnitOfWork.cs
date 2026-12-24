@@ -44,7 +44,7 @@ public sealed class PostgresUnitOfWork : IUnitOfWork
         await OpenAsync(cancellationToken);
         if (_transaction is not null)
         {
-            return _transaction;
+            throw new InvalidOperationException("A database transaction is already active on this UnitOfWork. Check HasActiveTransaction before starting a nested transaction.");
         }
 
         _transaction = await Connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken);
@@ -70,9 +70,15 @@ public sealed class PostgresUnitOfWork : IUnitOfWork
             return;
         }
 
-        await _transaction.RollbackAsync(cancellationToken);
-        await _transaction.DisposeAsync();
-        _transaction = null;
+        try
+        {
+            await _transaction.RollbackAsync(CancellationToken.None);
+        }
+        finally
+        {
+            await _transaction.DisposeAsync();
+            _transaction = null;
+        }
     }
 
     public async ValueTask DisposeAsync()

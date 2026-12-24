@@ -31,6 +31,7 @@ public sealed class LendingService(
     public async Task<LoanDto> ApplyLoanAsync(ApplyLoanCommand command, CancellationToken cancellationToken)
     {
         var actor = actorContext.RequireRole(CooperativeRoles.LoanOfficer, CooperativeRoles.BranchHead, CooperativeRoles.Bookkeeper, CooperativeRoles.SystemAdmin);
+        await tenancyService.RequireLiveOrPilotAllowedAsync(allowPilot: false, cancellationToken);
         if (string.IsNullOrWhiteSpace(command.Purpose))
         {
             throw new DomainRuleException("LOAN_PURPOSE_REQUIRED", "Loan purpose is required.");
@@ -119,6 +120,7 @@ public sealed class LendingService(
     public async Task<LoanDto> ApproveLoanAsync(Guid loanId, CancellationToken cancellationToken)
     {
         var approver = actorContext.RequireRole(CooperativeRoles.BranchHead, CooperativeRoles.LoanOfficer, CooperativeRoles.SystemAdmin);
+        await tenancyService.RequireLiveOrPilotAllowedAsync(allowPilot: false, cancellationToken);
         await unitOfWork.BeginTransactionAsync(cancellationToken);
         try
         {
@@ -179,6 +181,7 @@ public sealed class LendingService(
         CancellationToken cancellationToken)
     {
         actorContext.RequireRole(CooperativeRoles.Cashier, CooperativeRoles.LoanOfficer, CooperativeRoles.BranchHead, CooperativeRoles.Bookkeeper, CooperativeRoles.SystemAdmin);
+        await tenancyService.RequireLiveOrPilotAllowedAsync(allowPilot: false, cancellationToken);
         await unitOfWork.BeginTransactionAsync(cancellationToken);
         try
         {
@@ -312,6 +315,7 @@ public sealed class LendingService(
         CancellationToken cancellationToken)
     {
         var actor = actorContext.RequireRole(CooperativeRoles.Cashier, CooperativeRoles.LoanOfficer, CooperativeRoles.Bookkeeper, CooperativeRoles.BranchHead, CooperativeRoles.SystemAdmin);
+        await tenancyService.RequireLiveOrPilotAllowedAsync(allowPilot: false, cancellationToken);
         var amt = Money.Php(amount).Amount;
         if (amt <= 0m)
         {
@@ -544,6 +548,7 @@ public sealed class LendingService(
 
     public async Task<LoanDto> GetLoanByIdAsync(Guid loanId, CancellationToken cancellationToken)
     {
+        actorContext.RequireAuthenticated();
         await unitOfWork.OpenAsync(cancellationToken);
         await using var cmd = unitOfWork.Connection.CreateCommand();
         cmd.Transaction = unitOfWork.CurrentTransaction;

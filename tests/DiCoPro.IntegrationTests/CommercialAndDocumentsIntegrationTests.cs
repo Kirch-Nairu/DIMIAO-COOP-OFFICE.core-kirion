@@ -35,20 +35,11 @@ public sealed class CommercialAndDocumentsIntegrationTests(DisposablePostgresFix
         });
         await bhClient.PostAsJsonAsync("/api/v1/auth/login", new { username = "bh_comm", password = "StrongPassword123!" });
 
-        await bhClient.PostAsJsonAsync("/api/v1/platform/users", new
-        {
-            username = "lo_comm",
-            fullName = "Loan Officer",
-            password = "LoanOfficerPassword123!",
-            role = CooperativeRoles.LoanOfficer
-        });
-        await loClient.PostAsJsonAsync("/api/v1/auth/login", new { username = "lo_comm", password = "LoanOfficerPassword123!" });
+        await TestHostFactory.CreateAndActivateStaffAsync(bhClient, loClient, "lo_comm", "Loan Officer", "LoanOfficerPassword123!", CooperativeRoles.LoanOfficer);
 
-        Assert.Equal(HttpStatusCode.Created, (await bhClient.PostAsJsonAsync("/api/v1/policies/seed-baseline", new { boardResolutionRef = "BR-2026-001" })).StatusCode);
-        Assert.Equal(HttpStatusCode.Created, (await bhClient.PostAsJsonAsync("/api/v1/accounting/coa/load-preset", new { presetName = CoaPresets.CdaMc202224 })).StatusCode);
-        var accounts = await (await bhClient.PostAsync("/api/v1/treasury/accounts/seed-defaults", null)).Content.ReadFromJsonAsync<List<CashBankAccountDto>>();
-        var cashOnHand = accounts!.Single(a => a.AccountCode == "CASH_ON_HAND");
-        Assert.Equal(HttpStatusCode.Created, (await bhClient.PostAsJsonAsync("/api/v1/treasury/receipts", new
+        var accounts = await TestHostFactory.CompleteOnboardingToLiveAsync(bhClient);
+        var cashOnHand = accounts.Single(a => a.AccountCode == "CASH_ON_HAND");
+        Assert.Equal(HttpStatusCode.Created, (await bhClient.PostJsonIdempotentAsync("/api/v1/treasury/receipts", new
         {
             cashBankAccountId = cashOnHand.Id,
             businessDate = "2026-07-01",
@@ -71,8 +62,8 @@ public sealed class CommercialAndDocumentsIntegrationTests(DisposablePostgresFix
             dateJoined = "2024-02-01"
         })).Content.ReadFromJsonAsync<MemberSummaryDto>();
 
-        // 1. Workbook Golden Regression PAT-EX-005: 10 sacks Coco Coir @ ₱70 = ₱700, paid ₱300 -> balance_due = ₱400!
-        var saleResp = await bhClient.PostAsJsonAsync("/api/v1/commercial/invoices", new
+        // 1. Partial-payment Coco Coir sale: 10 sacks @ ₱70 = ₱700, paid ₱300 -> balance_due = ₱400!
+        var saleResp = await bhClient.PostJsonIdempotentAsync("/api/v1/commercial/invoices", new
         {
             memberId = member!.Id,
             itemId = cocoCoir.Id,
@@ -80,7 +71,7 @@ public sealed class CommercialAndDocumentsIntegrationTests(DisposablePostgresFix
             quantity = 10.0m,
             amountPaid = 300.00m,
             cashBankAccountId = cashOnHand.Id,
-            orSiRef = "OR-PAT-005"
+            orSiRef = "OR-SALE-005"
         });
         Assert.Equal(HttpStatusCode.Created, saleResp.StatusCode);
         var invoice = await saleResp.Content.ReadFromJsonAsync<PatronageInvoiceDto>();
@@ -90,7 +81,7 @@ public sealed class CommercialAndDocumentsIntegrationTests(DisposablePostgresFix
         Assert.Equal("PARTIALLY_PAID", invoice.PaymentStatus);
 
         // Duplicate physical BIR OR rejected (409 Conflict)!
-        var dupOrResp = await bhClient.PostAsJsonAsync("/api/v1/commercial/invoices", new
+        var dupOrResp = await bhClient.PostJsonIdempotentAsync("/api/v1/commercial/invoices", new
         {
             memberId = member.Id,
             itemId = cocoCoir.Id,
@@ -98,7 +89,7 @@ public sealed class CommercialAndDocumentsIntegrationTests(DisposablePostgresFix
             quantity = 1.0m,
             amountPaid = 70.00m,
             cashBankAccountId = cashOnHand.Id,
-            orSiRef = "OR-PAT-005"
+            orSiRef = "OR-SALE-005"
         });
         Assert.Equal(HttpStatusCode.Conflict, dupOrResp.StatusCode);
 
@@ -110,12 +101,12 @@ public sealed class CommercialAndDocumentsIntegrationTests(DisposablePostgresFix
         Assert.True(arCheckMid.IsReconciled);
 
         // Settle remaining ₱400.00 -> invoice becomes PAID, Trade AR == 0.00
-        var settleResp = await bhClient.PostAsJsonAsync($"/api/v1/commercial/invoices/{invoice.Id}/settle", new
+        var settleResp = await bhClient.PostJsonIdempotentAsync($"/api/v1/commercial/invoices/{invoice.Id}/settle", new
         {
             cashBankAccountId = cashOnHand.Id,
             businessDate = "2026-07-10",
             amount = 400.00m,
-            orRef = "OR-PAT-005-SETTLE"
+            orRef = "OR-SALE-005-SETTLE"
         });
         Assert.Equal(HttpStatusCode.Created, settleResp.StatusCode);
 
@@ -125,7 +116,7 @@ public sealed class CommercialAndDocumentsIntegrationTests(DisposablePostgresFix
         Assert.Equal(0.00m, parityAfter.Checks.Single(c => c.SystemAccountRole == SystemAccountRoles.TradeAccountsReceivable).SubledgerBalance);
 
         // Release a ₱10,000 loan so Loan Disclosure PDF & Member SOA PDF have live persisted figures
-        var applied = await (await loClient.PostAsJsonAsync("/api/v1/loans", new
+        var applied = await (await loClient.PostJsonIdempotentAsync("/api/v1/loans", new
         {
             memberId = member.Id,
             productCode = "REGULAR_LOAN",
@@ -133,8 +124,8 @@ public sealed class CommercialAndDocumentsIntegrationTests(DisposablePostgresFix
             purpose = "Copra drying",
             applicationDate = "2026-07-01"
         })).Content.ReadFromJsonAsync<LoanDto>();
-        Assert.Equal(HttpStatusCode.OK, (await bhClient.PostAsync($"/api/v1/loans/{applied!.Id}/approve", null)).StatusCode);
-        var released = await (await bhClient.PostAsJsonAsync($"/api/v1/loans/{applied.Id}/release", new
+        Assert.Equal(HttpStatusCode.OK, (await bhClient.PostIdempotentAsync($"/api/v1/loans/{applied!.Id}/approve")).StatusCode);
+        var released = await (await bhClient.PostJsonIdempotentAsync($"/api/v1/loans/{applied.Id}/release", new
         {
             cashBankAccountId = cashOnHand.Id,
             releaseDate = "2026-07-01",
@@ -150,12 +141,12 @@ public sealed class CommercialAndDocumentsIntegrationTests(DisposablePostgresFix
             businessDate = "2026-07-10",
             paymentCategory = "Commercial Trade AR Settlement",
             amount = 400.00m,
-            physicalOrRef = "OR-PAT-005-SETTLE",
+            physicalOrRef = "OR-SALE-005-SETTLE",
             internalReferenceNo = invoice.InvoiceNo
         })).Content.ReadAsByteArrayAsync();
         var slipText = ExtractPdfText(slipBytes);
         Assert.Contains("Bautista", slipText);
-        Assert.Contains("OR-PAT-005-SETTLE", slipText);
+        Assert.Contains("OR-SALE-005-SETTLE", slipText);
         Assert.Contains("PHP 400.00", slipText);
         Assert.Contains("RA 10173", slipText);
 

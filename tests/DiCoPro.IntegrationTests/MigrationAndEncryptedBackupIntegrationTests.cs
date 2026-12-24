@@ -21,6 +21,7 @@ public sealed class MigrationAndEncryptedBackupIntegrationTests(DisposablePostgr
         var db = await pg.CreateIsolatedDatabaseAsync("mig");
         await using var factory = TestHostFactory.Create(db);
         using var bhClient = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
+        using var bkClient = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
 
         await bhClient.PostAsJsonAsync("/api/v1/auth/bootstrap-admin", new
         {
@@ -30,6 +31,7 @@ public sealed class MigrationAndEncryptedBackupIntegrationTests(DisposablePostgr
             role = CooperativeRoles.BranchHead
         });
         await bhClient.PostAsJsonAsync("/api/v1/auth/login", new { username = "bh_mig", password = "StrongPassword123!" });
+        await TestHostFactory.CreateAndActivateStaffAsync(bhClient, bkClient, "bk_mig", "Bookkeeper", "BookkeeperPassword123!", CooperativeRoles.Bookkeeper);
 
         Assert.Equal(HttpStatusCode.Created, (await bhClient.PostAsJsonAsync("/api/v1/policies/seed-baseline", new { boardResolutionRef = "BR-2026-001" })).StatusCode);
         Assert.Equal(HttpStatusCode.Created, (await bhClient.PostAsJsonAsync("/api/v1/accounting/coa/load-preset", new { presetName = CoaPresets.CdaMc202224 })).StatusCode);
@@ -83,8 +85,8 @@ public sealed class MigrationAndEncryptedBackupIntegrationTests(DisposablePostgr
         });
         Assert.Equal(HttpStatusCode.OK, signOffResp.StatusCode);
 
-        // 5. Full Cut-Off Import for remaining 758 members (total = 773 DiCoPro MPC members!)
-        var fullResp = await bhClient.PostAsJsonAsync("/api/v1/migration/cutoff-import", new
+        // 5. Full Cut-Off Import prepared by Bookkeeper (enforcing dual sign-off on Opening Balance Lock!)
+        var fullResp = await bkClient.PostAsJsonAsync("/api/v1/migration/cutoff-import", new
         {
             cutOffDate = "2026-07-01",
             membersCsv = BuildMembersCsv(16, 773),

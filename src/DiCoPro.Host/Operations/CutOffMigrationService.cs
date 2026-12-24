@@ -89,7 +89,15 @@ public sealed class CutOffMigrationService(
 
     public async Task<MigrationImportResultDto> ExecutePilotImportAsync(CutOffImportPayload payload, CancellationToken cancellationToken)
     {
-        actorContext.RequireRole(CooperativeRoles.BranchHead, CooperativeRoles.Bookkeeper, CooperativeRoles.SystemAdmin);
+        var actor = actorContext.RequireRole(CooperativeRoles.BranchHead, CooperativeRoles.Bookkeeper, CooperativeRoles.SystemAdmin);
+        var office = await tenancyService.GetOfficeProfileAsync(cancellationToken);
+        if (office.OnboardingState is OnboardingStates.Step6aPilotImport or OnboardingStates.Step6bCutoffImport or OnboardingStates.Step6cParityLock or OnboardingStates.LiveOperations)
+        {
+            throw new DomainRuleException(
+                "PILOT_IMPORT_NOT_ALLOWED",
+                $"Pilot import is only permitted prior to pilot completion (current onboarding state: '{office.OnboardingState}').");
+        }
+
         var parsed = await ParseAndValidateInternalAsync(payload, cancellationToken);
         if (parsed.Errors.Count > 0)
         {
@@ -103,7 +111,7 @@ public sealed class CutOffMigrationService(
                 $"Mandatory pilot import requires between 10 and 20 members (received {parsed.Members.Count}).");
         }
 
-        return await CommitImportBatchAsync("PILOT_IMPORT", OnboardingStates.Step6aPilotImport, payload.CutOffDate, parsed, cancellationToken);
+        return await CommitImportBatchAsync("PILOT_IMPORT", OnboardingStates.Step6aPilotImport, payload.CutOffDate, parsed, actor.UserId, cancellationToken);
     }
 
     public async Task<OfficeProfileDto> SignOffPilotAsync(string signOffNotes, CancellationToken cancellationToken)
@@ -149,7 +157,7 @@ public sealed class CutOffMigrationService(
 
     public async Task<MigrationImportResultDto> ExecuteFullCutOffImportAsync(CutOffImportPayload payload, CancellationToken cancellationToken)
     {
-        actorContext.RequireRole(CooperativeRoles.BranchHead, CooperativeRoles.Bookkeeper, CooperativeRoles.SystemAdmin);
+        var actor = actorContext.RequireRole(CooperativeRoles.BranchHead, CooperativeRoles.Bookkeeper, CooperativeRoles.SystemAdmin);
         var office = await tenancyService.GetOfficeProfileAsync(cancellationToken);
         if (office.OnboardingState != OnboardingStates.Step6bCutoffImport)
         {
@@ -164,7 +172,7 @@ public sealed class CutOffMigrationService(
             throw new DomainRuleException("MIGRATION_VALIDATION_FAILED", $"CSV validation failed with {parsed.Errors.Count} error(s): {parsed.Errors[0].Message}");
         }
 
-        return await CommitImportBatchAsync("FULL_CUTOFF_IMPORT", OnboardingStates.Step6cParityLock, payload.CutOffDate, parsed, cancellationToken);
+        return await CommitImportBatchAsync("FULL_CUTOFF_IMPORT", OnboardingStates.Step6cParityLock, payload.CutOffDate, parsed, actor.UserId, cancellationToken);
     }
 
     public async Task<(OfficeProfileDto Office, FullParityReportDto Parity)> LockOpeningBalancesAsync(
@@ -187,6 +195,29 @@ public sealed class CutOffMigrationService(
                 throw new DomainRuleException("ALREADY_LOCKED", "Opening balances are already locked and system is in LIVE_OPERATIONS.");
             }
 
+            if (office.OnboardingState != OnboardingStates.Step6cParityLock)
+            {
+                throw new DomainRuleException(
+                    "CUTOFF_IMPORT_REQUIRED",
+                    $"Opening Balance Lock requires completed Pilot Sign-Off and Full Cut-Off Import (state '{OnboardingStates.Step6cParityLock}', current: '{office.OnboardingState}').");
+            }
+
+            if (office.CutoffPreparedByUserId.HasValue &&
+                office.CutoffPreparedByUserId.Value == actor.UserId &&
+                !office.SmallBranchOverrideEnabled)
+            {
+                throw new ForbiddenOperationException(
+                    "Maker-checker violation: Opening Balance Lock requires dual sign-off by a second distinct user (unless onboarding-locked small-branch override is enabled).");
+            }
+
+            var tb = await accountingGl.GetTrialBalanceAsync(cancellationToken);
+            if (tb.DraftJournalCount > 0)
+            {
+                throw new DomainRuleException(
+                    "UNPOSTED_DRAFTS_EXIST",
+                    $"Opening Balance Lock blocked: {tb.DraftJournalCount} unposted DRAFT journal(s) exist.");
+            }
+
             var parity = await parityReportService.GetFullParityReportAsync(cancellationToken);
             if (!parity.TrialBalanceBalanced || !parity.AllSubledgersReconciled)
             {
@@ -202,7 +233,8 @@ public sealed class CutOffMigrationService(
                 "OfficeProfile",
                 office.Id.ToString(),
                 $"Opening Balance Lock approved by {actor.Username} under {boardResolutionRef.Trim()} (TB Diff = 0.00, 5/5 Subledgers Reconciled). System is now LIVE_OPERATIONS. {remarks}",
-                BoardResolutionRef: boardResolutionRef.Trim()), cancellationToken);
+                BoardResolutionRef: boardResolutionRef.Trim(),
+                OverrideUsed: office.CutoffPreparedByUserId == actor.UserId && office.SmallBranchOverrideEnabled), cancellationToken);
 
             await unitOfWork.CommitAsync(cancellationToken);
             return (await tenancyService.GetOfficeProfileAsync(cancellationToken), parity);
@@ -219,6 +251,7 @@ public sealed class CutOffMigrationService(
         string nextOnboardingState,
         DateOnly cutOffDate,
         ParsedMigrationBatch parsed,
+        Guid preparedByUserId,
         CancellationToken cancellationToken)
     {
         await unitOfWork.BeginTransactionAsync(cancellationToken);
@@ -326,7 +359,11 @@ public sealed class CutOffMigrationService(
                 }
             }
 
-            await tenancyService.AdvanceOnboardingStateAsync(nextOnboardingState, cutOffDate, cancellationToken);
+            await tenancyService.AdvanceOnboardingStateAsync(
+                nextOnboardingState,
+                cutOffDate,
+                cancellationToken,
+                stage == "FULL_CUTOFF_IMPORT" ? preparedByUserId : null);
             await auditService.WriteAuditEventAsync(new WriteAuditEventCommand(
                 "Migration",
                 stage,

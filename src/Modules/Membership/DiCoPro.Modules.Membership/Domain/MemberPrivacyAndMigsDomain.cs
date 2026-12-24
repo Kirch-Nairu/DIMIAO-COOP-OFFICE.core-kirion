@@ -60,6 +60,16 @@ public static class MemberPrivacyAndMigsDomain
         return string.IsNullOrWhiteSpace(loc) ? "[Masked Address]" : $"[Street Masked], {loc}";
     }
 
+    public static string? MaskPersonName(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var words = raw.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        return string.Join(' ', words.Select(w => w.Length <= 1 ? "*" : $"{w[0]}***"));
+    }
+
+    public static string? MaskFarmLocation(string? raw) =>
+        string.IsNullOrWhiteSpace(raw) ? null : "[Masked Farm Location]";
+
     public static MigsAdvisoryDto EvaluateMigs(
         Guid memberId,
         string memberCode,

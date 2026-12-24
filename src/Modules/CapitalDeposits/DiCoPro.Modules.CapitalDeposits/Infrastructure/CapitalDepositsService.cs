@@ -32,6 +32,7 @@ public sealed class CapitalDepositsService(
         CancellationToken cancellationToken)
     {
         var actor = actorContext.RequireRole(CooperativeRoles.Cashier, CooperativeRoles.Bookkeeper, CooperativeRoles.BranchHead, CooperativeRoles.SystemAdmin);
+        await tenancyService.RequireLiveOrPilotAllowedAsync(allowPilot: false, cancellationToken);
         var normalizedType = NormalizeAccountType(accountType);
         var amt = Money.Php(amount).Amount;
         if (amt <= 0m)
@@ -105,6 +106,7 @@ public sealed class CapitalDepositsService(
         CancellationToken cancellationToken)
     {
         var actor = actorContext.RequireRole(CooperativeRoles.Cashier, CooperativeRoles.Bookkeeper, CooperativeRoles.BranchHead, CooperativeRoles.SystemAdmin);
+        await tenancyService.RequireLiveOrPilotAllowedAsync(allowPilot: false, cancellationToken);
         var normalizedType = NormalizeAccountType(accountType);
         var amt = Money.Php(amount).Amount;
         if (amt <= 0m)
@@ -189,6 +191,7 @@ public sealed class CapitalDepositsService(
     public async Task<WithdrawalRequestDto> ApproveWithdrawalAsync(Guid withdrawalRequestId, CancellationToken cancellationToken)
     {
         var approver = actorContext.RequireRole(CooperativeRoles.BranchHead, CooperativeRoles.Bookkeeper, CooperativeRoles.SystemAdmin);
+        await tenancyService.RequireLiveOrPilotAllowedAsync(allowPilot: false, cancellationToken);
         await unitOfWork.BeginTransactionAsync(cancellationToken);
         try
         {

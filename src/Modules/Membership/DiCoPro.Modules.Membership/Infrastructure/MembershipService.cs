@@ -237,7 +237,10 @@ public sealed class MembershipService(
             var phone = reader.IsDBNull(15) ? null : reader.GetString(15);
             var email = reader.IsDBNull(16) ? null : reader.GetString(16);
             var ncfrsNo = reader.IsDBNull(18) ? null : reader.GetString(18);
+            var farmLoc = reader.IsDBNull(22) ? null : reader.GetString(22);
+            var eContact = reader.IsDBNull(23) ? null : reader.GetString(23);
             var ePhone = reader.IsDBNull(24) ? null : reader.GetString(24);
+            var spouse = reader.IsDBNull(26) ? null : reader.GetString(26);
 
             profile = new MemberProfileDto(
                 reader.GetGuid(0),
@@ -247,7 +250,7 @@ public sealed class MembershipService(
                 reader.GetString(6),
                 reader.GetString(7),
                 reader.GetFieldValue<DateOnly>(8),
-                reader.IsDBNull(9) ? null : reader.GetFieldValue<DateOnly>(9),
+                includeUnmaskedPii ? (reader.IsDBNull(9) ? null : reader.GetFieldValue<DateOnly>(9)) : null,
                 reader.IsDBNull(10) ? null : reader.GetString(10),
                 reader.IsDBNull(11) ? null : reader.GetString(11),
                 includeUnmaskedPii ? addr : MemberPrivacyAndMigsDomain.MaskAddress(addr, mun, prov),
@@ -260,11 +263,11 @@ public sealed class MembershipService(
                 reader.GetBoolean(19),
                 reader.GetBoolean(20),
                 reader.IsDBNull(21) ? null : reader.GetDecimal(21),
-                reader.IsDBNull(22) ? null : reader.GetString(22),
-                reader.IsDBNull(23) ? null : reader.GetString(23),
+                includeUnmaskedPii ? farmLoc : MemberPrivacyAndMigsDomain.MaskFarmLocation(farmLoc),
+                includeUnmaskedPii ? eContact : MemberPrivacyAndMigsDomain.MaskPersonName(eContact),
                 includeUnmaskedPii ? ePhone : MemberPrivacyAndMigsDomain.MaskPhone(ePhone),
                 reader.IsDBNull(25) ? null : reader.GetString(25),
-                reader.IsDBNull(26) ? null : reader.GetString(26),
+                includeUnmaskedPii ? spouse : MemberPrivacyAndMigsDomain.MaskPersonName(spouse),
                 includeUnmaskedPii);
         }
 

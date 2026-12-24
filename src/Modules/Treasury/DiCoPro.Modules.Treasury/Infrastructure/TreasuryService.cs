@@ -1,6 +1,7 @@
 using DiCoPro.BuildingBlocks;
 using DiCoPro.Modules.AccountingGl.Contracts;
 using DiCoPro.Modules.AuditPrivacy.Contracts;
+using DiCoPro.Modules.PlatformTenancy.Contracts;
 using DiCoPro.Modules.Treasury.Contracts;
 using Npgsql;
 
@@ -10,6 +11,7 @@ public sealed class TreasuryService(
     IUnitOfWork unitOfWork,
     IBusinessClock clock,
     IActorContext actorContext,
+    IPlatformTenancyService tenancyService,
     IAccountingGlService accountingGl,
     IAuditPrivacyService auditService) : ITreasuryService, ISubledgerParityProvider
 {
@@ -181,6 +183,7 @@ public sealed class TreasuryService(
         CancellationToken cancellationToken)
     {
         actorContext.RequireRole(CooperativeRoles.Cashier, CooperativeRoles.Bookkeeper, CooperativeRoles.BranchHead, CooperativeRoles.SystemAdmin);
+        await tenancyService.RequireLiveOrPilotAllowedAsync(allowPilot: false, cancellationToken);
         var amt = Money.Php(amount).Amount;
         await unitOfWork.BeginTransactionAsync(cancellationToken);
         try
@@ -231,6 +234,7 @@ public sealed class TreasuryService(
         CancellationToken cancellationToken)
     {
         actorContext.RequireRole(CooperativeRoles.Cashier, CooperativeRoles.Bookkeeper, CooperativeRoles.BranchHead, CooperativeRoles.SystemAdmin);
+        await tenancyService.RequireLiveOrPilotAllowedAsync(allowPilot: false, cancellationToken);
         var amt = Money.Php(amount).Amount;
         await unitOfWork.BeginTransactionAsync(cancellationToken);
         try
@@ -280,6 +284,7 @@ public sealed class TreasuryService(
         CancellationToken cancellationToken)
     {
         actorContext.RequireRole(CooperativeRoles.Cashier, CooperativeRoles.Bookkeeper, CooperativeRoles.BranchHead, CooperativeRoles.SystemAdmin);
+        await tenancyService.RequireLiveOrPilotAllowedAsync(allowPilot: false, cancellationToken);
         if (fromAccountId == toAccountId)
         {
             throw new DomainRuleException("SAME_TRANSFER_ACCOUNT", "Source and destination cash/bank accounts must be different.");

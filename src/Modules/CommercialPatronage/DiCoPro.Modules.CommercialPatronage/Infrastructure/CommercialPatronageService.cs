@@ -5,6 +5,7 @@ using DiCoPro.Modules.CommercialPatronage.Contracts;
 using DiCoPro.Modules.Documents.Contracts;
 using DiCoPro.Modules.Lending.Contracts;
 using DiCoPro.Modules.Membership.Contracts;
+using DiCoPro.Modules.PlatformTenancy.Contracts;
 using DiCoPro.Modules.PolicyRules.Contracts;
 using DiCoPro.Modules.Treasury.Contracts;
 using Npgsql;
@@ -16,6 +17,7 @@ public sealed class CommercialPatronageService(
     IUnitOfWork unitOfWork,
     IBusinessClock clock,
     IActorContext actorContext,
+    IPlatformTenancyService tenancyService,
     IPolicyRulesService policyService,
     IMembershipService membershipService,
     ITreasuryService treasuryService,
@@ -149,6 +151,7 @@ public sealed class CommercialPatronageService(
         CancellationToken cancellationToken)
     {
         var actor = actorContext.RequireRole(CooperativeRoles.SalesClerk, CooperativeRoles.Cashier, CooperativeRoles.Bookkeeper, CooperativeRoles.BranchHead, CooperativeRoles.SystemAdmin);
+        await tenancyService.RequireLiveOrPilotAllowedAsync(allowPilot: false, cancellationToken);
         if (quantity <= 0m)
         {
             throw new DomainRuleException("INVALID_QUANTITY", "Sale quantity must be positive.");
@@ -304,6 +307,7 @@ public sealed class CommercialPatronageService(
         CancellationToken cancellationToken)
     {
         var actor = actorContext.RequireRole(CooperativeRoles.Cashier, CooperativeRoles.SalesClerk, CooperativeRoles.Bookkeeper, CooperativeRoles.BranchHead, CooperativeRoles.SystemAdmin);
+        await tenancyService.RequireLiveOrPilotAllowedAsync(allowPilot: false, cancellationToken);
         var amt = Money.Php(amount).Amount;
         if (amt <= 0m)
         {
