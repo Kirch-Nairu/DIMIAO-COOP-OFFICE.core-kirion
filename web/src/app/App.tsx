@@ -5,6 +5,7 @@ import { apiRequest } from '../shared/apiClient';
 import { PolicyDashboardPage } from '../features/policy/PolicyDashboardPage';
 import { AccountingTreasuryPage } from '../features/accounting/AccountingTreasuryPage';
 import { MembershipPage } from '../features/membership/MembershipPage';
+import { CapitalDepositsPage } from '../features/capital/CapitalDepositsPage';
 
 interface AuthStatus {
   initialized: boolean;
@@ -330,6 +331,9 @@ function AuthenticatedWorkspace() {
             <NavLink to="/members" className="rounded border border-[#E2E5E9] px-3 py-1.5 font-medium">
               Members
             </NavLink>
+            <NavLink to="/capital" className="rounded border border-[#E2E5E9] px-3 py-1.5 font-medium">
+              CBU &amp; Savings
+            </NavLink>
             <NavLink to="/audit" className="rounded border border-[#E2E5E9] px-3 py-1.5 font-medium">
               Audit Trail
             </NavLink>
@@ -348,6 +352,7 @@ function AuthenticatedWorkspace() {
           <Route path="/policies" element={<PolicyDashboardPage />} />
           <Route path="/accounting" element={<AccountingTreasuryPage />} />
           <Route path="/members" element={<MembershipPage />} />
+          <Route path="/capital" element={<CapitalDepositsPage />} />
           <Route path="/audit" element={<AuditTrailPage />} />
           <Route path="*" element={<OnboardingSetupPage />} />
         </Routes>
