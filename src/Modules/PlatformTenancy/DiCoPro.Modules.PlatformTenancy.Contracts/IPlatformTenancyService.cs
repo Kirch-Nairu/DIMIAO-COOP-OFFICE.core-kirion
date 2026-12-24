@@ -41,7 +41,8 @@ public sealed record StaffUserDto(
     bool MustChangePassword,
     int FailedLoginCount,
     DateTimeOffset? LockedUntilUtc,
-    DateTimeOffset CreatedAtUtc);
+    DateTimeOffset CreatedAtUtc,
+    bool MfaEnabled = false);
 
 public enum IdempotencyClaimStatus
 {

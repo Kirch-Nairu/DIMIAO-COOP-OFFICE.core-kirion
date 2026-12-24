@@ -732,7 +732,7 @@ public sealed class PlatformTenancyService(
         await using var cmd = unitOfWork.Connection.CreateCommand();
         cmd.Transaction = unitOfWork.CurrentTransaction;
         cmd.CommandText = """
-            SELECT id, username, full_name, role, is_active, must_change_password, failed_login_count, locked_until_utc, created_at_utc
+            SELECT id, username, full_name, role, is_active, must_change_password, failed_login_count, locked_until_utc, created_at_utc, totp_enabled
             FROM platform.staff_users
             ORDER BY created_at_utc ASC;
             """;
@@ -750,7 +750,8 @@ public sealed class PlatformTenancyService(
                 reader.GetBoolean(5),
                 reader.GetInt32(6),
                 reader.IsDBNull(7) ? null : reader.GetFieldValue<DateTimeOffset>(7),
-                reader.GetFieldValue<DateTimeOffset>(8)));
+                reader.GetFieldValue<DateTimeOffset>(8),
+                reader.GetBoolean(9)));
         }
 
         return list;

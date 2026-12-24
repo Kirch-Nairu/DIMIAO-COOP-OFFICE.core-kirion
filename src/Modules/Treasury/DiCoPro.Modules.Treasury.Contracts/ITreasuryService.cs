@@ -28,6 +28,21 @@ public sealed record CashTransactionDto(
     Guid? JournalEntryId,
     DateTimeOffset RecordedAtUtc);
 
+public sealed record CashTransactionListItemDto(
+    Guid Id,
+    string ReferenceNo,
+    DateOnly BusinessDate,
+    string Direction,
+    Guid CashBankAccountId,
+    string AccountCode,
+    string AccountName,
+    decimal Amount,
+    string CounterpartyName,
+    Guid? MemberId,
+    string SourceModule,
+    string? OrCvRef,
+    DateTimeOffset RecordedAtUtc);
+
 public sealed record RecordTreasuryMovementCommand(
     Guid CashBankAccountId,
     DateOnly BusinessDate,
@@ -45,6 +60,7 @@ public interface ITreasuryService
 {
     Task<IReadOnlyList<CashBankAccountDto>> SeedDefaultCashBankAccountsAsync(CancellationToken cancellationToken);
     Task<IReadOnlyList<CashBankAccountDto>> ListCashBankAccountsAsync(CancellationToken cancellationToken);
+    Task<IReadOnlyList<CashTransactionListItemDto>> ListRecentTransactionsAsync(int limit, CancellationToken cancellationToken);
     Task<CashBankAccountDto> GetAccountByCodeAsync(string accountCode, CancellationToken cancellationToken);
     Task<CashBankAccountDto> GetAccountByIdAsync(Guid accountId, CancellationToken cancellationToken);
     Task<CashTransactionDto> GetTransactionByIdAsync(Guid transactionId, CancellationToken cancellationToken);

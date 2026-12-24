@@ -103,6 +103,53 @@ public sealed class TreasuryService(
         return list;
     }
 
+    public async Task<IReadOnlyList<CashTransactionListItemDto>> ListRecentTransactionsAsync(int limit, CancellationToken cancellationToken)
+    {
+        actorContext.RequireRole(
+            CooperativeRoles.Cashier,
+            CooperativeRoles.Bookkeeper,
+            CooperativeRoles.BranchHead,
+            CooperativeRoles.AuditOversight,
+            CooperativeRoles.SystemAdmin);
+        await unitOfWork.OpenAsync(cancellationToken);
+
+        var safeLimit = Math.Clamp(limit, 1, 200);
+        await using var cmd = unitOfWork.Connection.CreateCommand();
+        cmd.Transaction = unitOfWork.CurrentTransaction;
+        cmd.CommandText = """
+            SELECT t.id, t.reference_no, t.business_date, t.direction, t.cash_bank_account_id,
+                   a.account_code, a.account_name, t.amount, t.counterparty_name, t.member_id,
+                   t.source_module, t.or_cv_ref, t.recorded_at_utc
+            FROM treasury.cash_transactions t
+            INNER JOIN treasury.cash_bank_accounts a ON a.id = t.cash_bank_account_id
+            ORDER BY t.recorded_at_utc DESC
+            LIMIT @lim;
+            """;
+        cmd.Parameters.AddWithValue("lim", safeLimit);
+
+        var list = new List<CashTransactionListItemDto>();
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            list.Add(new CashTransactionListItemDto(
+                reader.GetGuid(0),
+                reader.GetString(1),
+                DateOnly.FromDateTime(reader.GetDateTime(2)),
+                reader.GetString(3),
+                reader.GetGuid(4),
+                reader.GetString(5),
+                reader.GetString(6),
+                reader.GetDecimal(7),
+                reader.GetString(8),
+                reader.IsDBNull(9) ? null : reader.GetGuid(9),
+                reader.GetString(10),
+                reader.IsDBNull(11) ? null : reader.GetString(11),
+                reader.GetFieldValue<DateTimeOffset>(12)));
+        }
+
+        return list;
+    }
+
     public async Task<CashBankAccountDto> GetAccountByCodeAsync(string accountCode, CancellationToken cancellationToken)
     {
         await unitOfWork.OpenAsync(cancellationToken);

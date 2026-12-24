@@ -1047,6 +1047,97 @@ public sealed class SecurityFinancialHardeningRegressionTests(DisposablePostgres
         Assert.True(parity.AllSubledgersReconciled);
     }
 
+    // 11. Read-Only Staff Roster & Treasury Cash Transactions Register: Strict RBAC (401/403/200) & Zero Secret Exposure
+    [Fact]
+    public async Task StaffRosterAndTreasuryTransactions_EnforceStrictRbac_ZeroSecretExposure_AndFeedOfficialPdfs()
+    {
+        var db = await pg.CreateIsolatedDatabaseAsync("readonlyux");
+        await using var factory = TestHostFactory.Create(db);
+        using var anonClient = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = false });
+        using var bhClient = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
+        using var cashierClient = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
+        using var salesClient = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
+        using var auditClient = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
+
+        await bhClient.PostAsJsonAsync("/api/v1/auth/bootstrap-admin", new
+        {
+            username = "bh_ux",
+            fullName = "Branch Head UX",
+            password = "StrongPassword123!",
+            role = CooperativeRoles.BranchHead
+        });
+        await bhClient.PostAsJsonAsync("/api/v1/auth/login", new { username = "bh_ux", password = "StrongPassword123!" });
+
+        await TestHostFactory.CreateAndActivateStaffAsync(bhClient, cashierClient, "cashier_ux", "Counter Cashier", "CashierPassword123!", CooperativeRoles.Cashier);
+        await TestHostFactory.CreateAndActivateStaffAsync(bhClient, salesClient, "sales_ux", "Trading Clerk", "SalesPassword123!", CooperativeRoles.SalesClerk);
+        await TestHostFactory.CreateAndActivateStaffAsync(bhClient, auditClient, "audit_ux", "Audit Committee", "AuditPassword123!", CooperativeRoles.AuditOversight);
+
+        // Enable MFA on BranchHead to verify mfaEnabled projection while guaranteeing secret columns are NEVER returned
+        var mfaSetup = await (await bhClient.PostAsJsonAsync("/api/v1/auth/mfa/setup", new { currentPassword = "StrongPassword123!" }))
+            .Content.ReadFromJsonAsync<MfaSetupResult>();
+        var code = TotpAuthenticator.ComputeCode(mfaSetup!.SecretBase32, DateTimeOffset.UtcNow);
+        Assert.Equal(HttpStatusCode.NoContent, (await bhClient.PostAsJsonAsync("/api/v1/auth/mfa/verify", new { totpCode = code })).StatusCode);
+
+        var accounts = await TestHostFactory.CompleteOnboardingToLiveAsync(bhClient);
+        var cashOnHand = accounts.Single(a => a.AccountCode == "CASH_ON_HAND");
+
+        Assert.Equal(HttpStatusCode.Created, (await bhClient.PostJsonIdempotentAsync("/api/v1/treasury/receipts", new
+        {
+            cashBankAccountId = cashOnHand.Id,
+            businessDate = "2026-07-01",
+            amount = 1_500.00m,
+            creditSystemRole = SystemAccountRoles.OtherOperatingIncome,
+            counterpartyName = "Juan Santos",
+            description = "Membership ID replacement fee",
+            orRef = "OR-TXLIST-001"
+        })).StatusCode);
+
+        // 1. Unauthenticated requests -> 401
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonClient.GetAsync("/api/v1/platform/users")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonClient.GetAsync("/api/v1/treasury/transactions?limit=50")).StatusCode);
+
+        // 2. Denied roles -> 403
+        Assert.Equal(HttpStatusCode.Forbidden, (await cashierClient.GetAsync("/api/v1/platform/users")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await salesClient.GetAsync("/api/v1/platform/users")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await salesClient.GetAsync("/api/v1/treasury/transactions?limit=50")).StatusCode);
+
+        // 3. Authorized GET /api/v1/platform/users -> 200, includes mfaEnabled, ZERO secret fields in JSON
+        var usersResp = await auditClient.GetAsync("/api/v1/platform/users");
+        Assert.Equal(HttpStatusCode.OK, usersResp.StatusCode);
+        var usersRawJson = await usersResp.Content.ReadAsStringAsync();
+        Assert.DoesNotContain("passwordHash", usersRawJson, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("password_hash", usersRawJson, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("totpSecret", usersRawJson, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("recovery", usersRawJson, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(mfaSetup.SecretBase32, usersRawJson, StringComparison.Ordinal);
+
+        var users = await usersResp.Content.ReadFromJsonAsync<List<StaffUserDto>>();
+        Assert.NotNull(users);
+        Assert.Equal(4, users.Count);
+        Assert.True(users.Single(u => u.Username == "bh_ux").MfaEnabled);
+        Assert.False(users.Single(u => u.Username == "cashier_ux").MfaEnabled);
+
+        // 4. Authorized GET /api/v1/treasury/transactions -> 200 for Cashier & BranchHead, returns joined account metadata, feeds Payment Slip PDF
+        var txResp = await cashierClient.GetAsync("/api/v1/treasury/transactions?limit=50");
+        Assert.Equal(HttpStatusCode.OK, txResp.StatusCode);
+        var txList = await txResp.Content.ReadFromJsonAsync<List<CashTransactionListItemDto>>();
+        Assert.NotNull(txList);
+        var receiptRow = txList.Single(t => t.OrCvRef == "OR-TXLIST-001");
+        Assert.Equal("CASH_ON_HAND", receiptRow.AccountCode);
+        Assert.Equal("Cash on Hand", receiptRow.AccountName);
+        Assert.Equal("RECEIPT", receiptRow.Direction);
+        Assert.Equal(1_500.00m, receiptRow.Amount);
+
+        var slipPdfResp = await cashierClient.PostAsJsonAsync("/api/v1/documents/payment-slip.pdf", new
+        {
+            cashTransactionId = receiptRow.Id,
+            remarks = "Reprinted from Cash Register"
+        });
+        Assert.Equal(HttpStatusCode.OK, slipPdfResp.StatusCode);
+        var pdfBytes = await slipPdfResp.Content.ReadAsByteArrayAsync();
+        Assert.Equal("%PDF-", Encoding.ASCII.GetString(pdfBytes, 0, 5));
+    }
+
     private static string BuildPilotMembersCsv(int count)
     {
         var sb = new StringBuilder();

@@ -1,14 +1,38 @@
-import { useState } from 'react';
+import { useState, type ComponentType } from 'react';
 import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { BrowserRouter, NavLink, Route, Routes } from 'react-router-dom';
-import { ApiClientError, apiRequest } from '../shared/apiClient';
-import { PolicyDashboardPage } from '../features/policy/PolicyDashboardPage';
-import { AccountingTreasuryPage } from '../features/accounting/AccountingTreasuryPage';
+import { BrowserRouter, NavLink, Navigate, Route, Routes } from 'react-router-dom';
+import {
+  BookOpen,
+  Briefcase,
+  DatabaseBackup,
+  Landmark,
+  LayoutDashboard,
+  LogOut,
+  Menu,
+  PiggyBank,
+  ScrollText,
+  ShieldCheck,
+  ShoppingBag,
+  SlidersHorizontal,
+  UserCog,
+  Users,
+  X,
+} from 'lucide-react';
+import { ApiClientError, apiRequest, getManilaBusinessDate } from '../shared/apiClient';
+import { StatusBadge } from '../shared/components';
+import { ALL_ROLES, formatOnboardingLabel, formatRoleLabel, hasRole, ROLES } from '../shared/coopLabels';
+import { DashboardPage } from '../features/dashboard/DashboardPage';
 import { MembershipPage } from '../features/membership/MembershipPage';
 import { CapitalDepositsPage } from '../features/capital/CapitalDepositsPage';
 import { LendingPage } from '../features/lending/LendingPage';
 import { CommercialDocumentsPage } from '../features/commercial/CommercialDocumentsPage';
-import { MigrationAndBackupsPage } from '../features/migration/MigrationAndBackupsPage';
+import { TreasuryPage } from '../features/treasury/TreasuryPage';
+import { AccountingPage } from '../features/accounting/AccountingPage';
+import { PolicyDashboardPage } from '../features/policy/PolicyDashboardPage';
+import { StaffRolesPage } from '../features/staff/StaffRolesPage';
+import { AuditTrailPage } from '../features/audit/AuditTrailPage';
+import { SystemAdminPage } from '../features/admin/SystemAdminPage';
+import { SecurityMfaPage } from '../features/security/SecurityMfaPage';
 
 interface AuthStatus {
   initialized: boolean;
@@ -23,51 +47,124 @@ interface AuthUser {
   mfaEnabled?: boolean;
 }
 
-interface MfaSetupResponse {
-  secretBase32: string;
-  otpAuthUri: string;
-  recoveryCodes: string[];
-}
-
 interface OfficeProfile {
   id: string;
   cooperativeName: string;
   branchName: string;
-  cdaRegistrationNo: string;
-  municipality: string;
-  province: string;
-  fiscalYearStartMonth: number;
-  memberIdPrefix: string;
-  memberIdPadLength: number;
   memberCapacity: number;
   onboardingState: string;
-  smallBranchOverrideEnabled: boolean;
-  enabledModules: string[];
 }
 
-interface AuditEvent {
-  id: string;
-  occurredAtUtc: string;
+interface HealthResponse {
+  status: string;
   businessDate: string;
-  moduleName: string;
-  actionName: string;
-  actorUsername: string;
-  actorRole: string;
-  summary: string;
+  database: string;
 }
+
+interface NavItem {
+  to: string;
+  label: string;
+  icon: ComponentType<{ className?: string }>;
+  roles: string[];
+  end?: boolean;
+}
+
+interface NavGroup {
+  heading: string;
+  items: NavItem[];
+}
+
+const NAV_GROUPS: NavGroup[] = [
+  {
+    heading: 'Overview',
+    items: [
+      { to: '/', label: 'Dashboard', icon: LayoutDashboard, roles: ALL_ROLES, end: true },
+    ],
+  },
+  {
+    heading: 'Daily Operations',
+    items: [
+      { to: '/members', label: 'Members & 360°', icon: Users, roles: ALL_ROLES },
+      {
+        to: '/capital',
+        label: 'CBU & Savings',
+        icon: PiggyBank,
+        roles: [ROLES.Cashier, ROLES.Bookkeeper, ROLES.BranchHead, ROLES.AuditOversight, ROLES.SystemAdmin],
+      },
+      {
+        to: '/lending',
+        label: 'Loans & Collections',
+        icon: Briefcase,
+        roles: [ROLES.LoanOfficer, ROLES.Cashier, ROLES.Bookkeeper, ROLES.BranchHead, ROLES.AuditOversight, ROLES.SystemAdmin],
+      },
+      {
+        to: '/commercial',
+        label: 'Trading & Billing',
+        icon: ShoppingBag,
+        roles: [ROLES.SalesClerk, ROLES.Cashier, ROLES.Bookkeeper, ROLES.BranchHead, ROLES.AuditOversight, ROLES.SystemAdmin],
+      },
+    ],
+  },
+  {
+    heading: 'Treasury & Accounting',
+    items: [
+      {
+        to: '/treasury',
+        label: 'Cash & Treasury',
+        icon: Landmark,
+        roles: [ROLES.Cashier, ROLES.Bookkeeper, ROLES.BranchHead, ROLES.AuditOversight, ROLES.SystemAdmin],
+      },
+      {
+        to: '/accounting',
+        label: 'General Ledger & Reports',
+        icon: BookOpen,
+        roles: [ROLES.Bookkeeper, ROLES.BranchHead, ROLES.AuditOversight, ROLES.SystemAdmin],
+      },
+    ],
+  },
+  {
+    heading: 'Governance & Admin',
+    items: [
+      {
+        to: '/policies',
+        label: 'Policy Rules',
+        icon: SlidersHorizontal,
+        roles: [ROLES.BranchHead, ROLES.Bookkeeper, ROLES.AuditOversight, ROLES.SystemAdmin],
+      },
+      {
+        to: '/staff',
+        label: 'Staff & Roles',
+        icon: UserCog,
+        roles: [ROLES.BranchHead, ROLES.AuditOversight, ROLES.SystemAdmin],
+      },
+      {
+        to: '/audit',
+        label: 'Audit Trail',
+        icon: ScrollText,
+        roles: [ROLES.BranchHead, ROLES.Bookkeeper, ROLES.AuditOversight, ROLES.SystemAdmin],
+      },
+      {
+        to: '/admin/system',
+        label: 'Backups & Setup',
+        icon: DatabaseBackup,
+        roles: [ROLES.BranchHead, ROLES.Bookkeeper, ROLES.SystemAdmin],
+      },
+    ],
+  },
+];
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: 0, refetchOnWindowFocus: false } },
 });
 
-function AuthGate({ onAuthenticated }: { onAuthenticated: () => void }) {
+function AuthGate({ onAuthenticated }: { onAuthenticated: (user: AuthUser) => void }) {
   const statusQuery = useQuery({
     queryKey: ['auth-status'],
     queryFn: () => apiRequest<AuthStatus>('/api/v1/auth/status'),
   });
 
-  const [username, setUsername] = useState('branchhead');
-  const [fullName, setFullName] = useState('Branch Head');
+  const [username, setUsername] = useState('');
+  const [fullName, setFullName] = useState('');
   const [password, setPassword] = useState('');
   const [totpCode, setTotpCode] = useState('');
   const [recoveryCode, setRecoveryCode] = useState('');
@@ -80,19 +177,19 @@ function AuthGate({ onAuthenticated }: { onAuthenticated: () => void }) {
       apiRequest<AuthUser>('/api/v1/auth/login', {
         method: 'POST',
         body: JSON.stringify({
-          username,
+          username: username.trim(),
           password,
           totpCode: mfaChallenge && !useRecoveryCode && totpCode.trim() ? totpCode.trim() : null,
           recoveryCode: mfaChallenge && useRecoveryCode && recoveryCode.trim() ? recoveryCode.trim() : null,
         }),
       }),
-    onSuccess: () => {
+    onSuccess: (user) => {
       setError(null);
       setMfaChallenge(false);
       setUseRecoveryCode(false);
       setTotpCode('');
       setRecoveryCode('');
-      onAuthenticated();
+      onAuthenticated(user);
     },
     onError: (err: Error) => {
       if (err instanceof ApiClientError && err.code === 'MFA_REQUIRED') {
@@ -108,16 +205,16 @@ function AuthGate({ onAuthenticated }: { onAuthenticated: () => void }) {
     mutationFn: async () => {
       await apiRequest('/api/v1/auth/bootstrap-admin', {
         method: 'POST',
-        body: JSON.stringify({ username, fullName, password, role: 'BranchHead' }),
+        body: JSON.stringify({ username: username.trim(), fullName: fullName.trim(), password, role: 'BranchHead' }),
       });
       return apiRequest<AuthUser>('/api/v1/auth/login', {
         method: 'POST',
-        body: JSON.stringify({ username, password }),
+        body: JSON.stringify({ username: username.trim(), password }),
       });
     },
-    onSuccess: () => {
+    onSuccess: (user) => {
       setError(null);
-      onAuthenticated();
+      onAuthenticated(user);
     },
     onError: (err: Error) => setError(err.message),
   });
@@ -126,481 +223,202 @@ function AuthGate({ onAuthenticated }: { onAuthenticated: () => void }) {
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-[#F7F7F5] p-4">
-      <div className="w-full max-w-md rounded-md border border-[#E2E5E9] bg-white p-6">
-        <p className="text-xs font-semibold uppercase tracking-wide text-[#596375]">DiCoPro MPC Local Office LAN</p>
-        <h1 className="mt-1 text-xl font-bold text-[#24364B]">
-          {isInitialized ? 'Staff Sign In' : 'Initial Branch Administrator Setup'}
-        </h1>
-        <p className="mt-1 text-xs text-[#596375]">
-          {isInitialized
-            ? 'Authenticate with your local cooperative staff credentials.'
-            : 'First-time office installation: create the initial Branch Head administrator account.'}
-        </p>
+      <div className="w-full max-w-md overflow-hidden rounded-lg border border-[#E2E5E9] bg-white shadow-sm">
+        <div className="bg-[#1E3A5F] px-6 py-5 text-white">
+          <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-300">DiCoPro MPC · Local Office LAN</p>
+          <h1 className="mt-1 text-lg font-bold">
+            {isInitialized ? 'Cooperative Staff Sign In' : 'Initial Branch Administrator Setup'}
+          </h1>
+          <p className="mt-1 text-xs text-slate-200">
+            {isInitialized
+              ? 'Sign in with your cooperative staff credentials.'
+              : 'First-time office installation: create the initial Branch Head account.'}
+          </p>
+        </div>
 
-        {error ? (
-          <div role="alert" className="mt-3 rounded border border-[#E8C0C0] bg-[#FCF2F2] px-3 py-2 text-xs font-medium text-[#992F2F]">
-            {error}
-          </div>
-        ) : null}
+        <div className="p-6">
+          {error ? (
+            <div role="alert" className="mb-4 rounded border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-800">
+              {error}
+            </div>
+          ) : null}
 
-        <form
-          className="mt-4 space-y-3"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (isInitialized) loginMutation.mutate();
-            else bootstrapMutation.mutate();
-          }}
-        >
-          <div>
-            <label htmlFor="auth-username" className="block text-xs font-semibold text-[#20252B]">
-              Username
-            </label>
-            <input
-              id="auth-username"
-              className="mt-1 w-full rounded border border-[#C9CFD7] px-3 py-2 text-sm"
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              required
-            />
-          </div>
-
-          {!isInitialized ? (
+          <form
+            className="space-y-3.5"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (isInitialized) loginMutation.mutate();
+              else bootstrapMutation.mutate();
+            }}
+          >
             <div>
-              <label htmlFor="auth-fullname" className="block text-xs font-semibold text-[#20252B]">
-                Full Name
+              <label htmlFor="auth-username" className="block text-xs font-semibold text-[#20252B]">
+                Username
               </label>
               <input
-                id="auth-fullname"
+                id="auth-username"
+                placeholder="e.g. branchhead"
                 className="mt-1 w-full rounded border border-[#C9CFD7] px-3 py-2 text-sm"
-                value={fullName}
-                onChange={(e) => setFullName(e.target.value)}
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
                 required
               />
             </div>
-          ) : null}
 
-          <div>
-            <label htmlFor="auth-password" className="block text-xs font-semibold text-[#20252B]">
-              Password (min 8 chars)
-            </label>
-            <input
-              id="auth-password"
-              type="password"
-              className="mt-1 w-full rounded border border-[#C9CFD7] px-3 py-2 text-sm"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              required
-            />
-          </div>
-
-          {mfaChallenge ? (
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <label htmlFor={useRecoveryCode ? 'auth-recovery' : 'auth-totp'} className="block text-xs font-semibold text-[#20252B]">
-                  {useRecoveryCode ? 'Single-Use Recovery Code' : 'Google Authenticator 6-Digit Code'}
+            {!isInitialized ? (
+              <div>
+                <label htmlFor="auth-fullname" className="block text-xs font-semibold text-[#20252B]">
+                  Full Name
                 </label>
-                <button
-                  type="button"
-                  className="text-xs font-semibold text-[#315E91] underline"
-                  onClick={() => {
-                    setUseRecoveryCode((prev) => !prev);
-                    setTotpCode('');
-                    setRecoveryCode('');
-                  }}
-                >
-                  {useRecoveryCode ? 'Use 6-digit TOTP code' : 'Use recovery code'}
-                </button>
+                <input
+                  id="auth-fullname"
+                  placeholder="e.g. Elena Villanueva"
+                  className="mt-1 w-full rounded border border-[#C9CFD7] px-3 py-2 text-sm"
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  required
+                />
               </div>
-              {useRecoveryCode ? (
-                <input
-                  id="auth-recovery"
-                  placeholder="XXXXX-XXXXX"
-                  className="mt-1 w-full rounded border border-[#C9CFD7] px-3 py-2 font-mono text-sm uppercase tracking-wider"
-                  value={recoveryCode}
-                  onChange={(e) => setRecoveryCode(e.target.value)}
-                  required
-                />
-              ) : (
-                <input
-                  id="auth-totp"
-                  inputMode="numeric"
-                  maxLength={6}
-                  placeholder="123456"
-                  className="mt-1 w-full rounded border border-[#C9CFD7] px-3 py-2 font-mono text-sm tracking-widest"
-                  value={totpCode}
-                  onChange={(e) => setTotpCode(e.target.value)}
-                  required
-                />
-              )}
-            </div>
-          ) : null}
+            ) : null}
 
-          <button
-            type="submit"
-            disabled={loginMutation.isPending || bootstrapMutation.isPending}
-            className="w-full rounded bg-[#24364B] px-4 py-2 text-sm font-semibold text-white hover:bg-[#1B2A3B] disabled:opacity-60"
-          >
-            {isInitialized ? 'Sign In' : 'Create Admin & Start Onboarding'}
-          </button>
-        </form>
-      </div>
-    </div>
-  );
-}
-
-function OnboardingSetupPage() {
-  const qc = useQueryClient();
-  const officeQuery = useQuery({
-    queryKey: ['office-profile'],
-    queryFn: () => apiRequest<OfficeProfile>('/api/v1/platform/office'),
-  });
-
-  const [coopName, setCoopName] = useState('DiCoPro MPC');
-  const [branchName, setBranchName] = useState('Dimiao Main Office');
-  const [cdaNo, setCdaNo] = useState('9520-07001942');
-  const [message, setMessage] = useState<string | null>(null);
-
-  const saveOffice = useMutation({
-    mutationFn: () =>
-      apiRequest<OfficeProfile>('/api/v1/platform/onboarding/office-profile', {
-        method: 'PUT',
-        body: JSON.stringify({
-          cooperativeName: coopName,
-          branchName,
-          cdaRegistrationNo: cdaNo,
-          municipality: 'Dimiao',
-          province: 'Bohol',
-          fiscalYearStartMonth: 1,
-          memberIdPrefix: 'DCP-',
-          memberIdPadLength: 4,
-          memberCapacity: 1200,
-          smallBranchOverrideEnabled: false,
-        }),
-      }),
-    onSuccess: (updated) => {
-      qc.invalidateQueries({ queryKey: ['office-profile'] });
-      setMessage(`Saved Step 1. Onboarding State: ${updated.onboardingState}`);
-    },
-  });
-
-  return (
-    <div className="space-y-4">
-      <div className="rounded-md border border-[#E2E5E9] bg-white p-5">
-        <h2 className="text-base font-bold text-[#24364B]">Guided Cooperative Onboarding</h2>
-        <p className="mt-1 text-xs text-[#596375]">
-          Current State:{' '}
-          <span className="rounded border border-[#C0D4EA] bg-[#EEF4FA] px-2 py-0.5 font-mono font-semibold text-[#244A75]">
-            {officeQuery.data?.onboardingState ?? 'Loading...'}
-          </span>
-        </p>
-
-        {message ? (
-          <div className="mt-3 rounded border border-[#C0D4EA] bg-[#EEF4FA] px-3 py-2 text-xs text-[#244A75]">{message}</div>
-        ) : null}
-
-        <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <div>
-            <label htmlFor="ob-coop" className="block text-xs font-semibold">Cooperative Name</label>
-            <input id="ob-coop" className="mt-1 w-full rounded border border-[#C9CFD7] px-3 py-1.5 text-sm" value={coopName} onChange={(e) => setCoopName(e.target.value)} />
-          </div>
-          <div>
-            <label htmlFor="ob-branch" className="block text-xs font-semibold">Branch / Office Name</label>
-            <input id="ob-branch" className="mt-1 w-full rounded border border-[#C9CFD7] px-3 py-1.5 text-sm" value={branchName} onChange={(e) => setBranchName(e.target.value)} />
-          </div>
-          <div>
-            <label htmlFor="ob-cda" className="block text-xs font-semibold">CDA Registration No.</label>
-            <input id="ob-cda" className="mt-1 w-full rounded border border-[#C9CFD7] px-3 py-1.5 text-sm" value={cdaNo} onChange={(e) => setCdaNo(e.target.value)} />
-          </div>
-        </div>
-        <button
-          type="button"
-          className="mt-4 rounded bg-[#24364B] px-4 py-2 text-xs font-semibold text-white"
-          onClick={() => saveOffice.mutate()}
-        >
-          Save Step 1: Office Profile
-        </button>
-      </div>
-    </div>
-  );
-}
-
-function AuditTrailPage() {
-  const eventsQuery = useQuery({
-    queryKey: ['audit-events'],
-    queryFn: () => apiRequest<AuditEvent[]>('/api/v1/audit/events?limit=50'),
-  });
-
-  return (
-    <div className="rounded-md border border-[#E2E5E9] bg-white p-5">
-      <h2 className="text-base font-bold text-[#24364B]">Append-Only Audit Trail</h2>
-      <div className="mt-3 overflow-x-auto">
-        <table className="w-full text-left text-xs">
-          <thead className="border-b border-[#E2E5E9] bg-[#F7F7F5] text-[#596375]">
-            <tr>
-              <th className="px-3 py-2">Date</th>
-              <th className="px-3 py-2">Module</th>
-              <th className="px-3 py-2">Action</th>
-              <th className="px-3 py-2">Actor</th>
-              <th className="px-3 py-2">Summary</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-[#E2E5E9]">
-            {(eventsQuery.data ?? []).map((ev) => (
-              <tr key={ev.id}>
-                <td className="px-3 py-2 font-mono">{ev.businessDate}</td>
-                <td className="px-3 py-2 font-semibold">{ev.moduleName}</td>
-                <td className="px-3 py-2">{ev.actionName}</td>
-                <td className="px-3 py-2">{ev.actorUsername} ({ev.actorRole})</td>
-                <td className="px-3 py-2">{ev.summary}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </div>
-  );
-}
-
-function SecurityMfaPage({
-  mfaEnabled = false,
-  hideMfaSection = false,
-  onPasswordChanged,
-  onMfaStatusChanged,
-  onSignOut,
-}: {
-  mfaEnabled?: boolean;
-  hideMfaSection?: boolean;
-  onPasswordChanged?: () => void;
-  onMfaStatusChanged?: () => void;
-  onSignOut?: () => void;
-}) {
-  const [currentPassword, setCurrentPassword] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [mfaPassword, setMfaPassword] = useState('');
-  const [setupData, setSetupData] = useState<MfaSetupResponse | null>(null);
-  const [verifyCode, setVerifyCode] = useState('');
-  const [disablePassword, setDisablePassword] = useState('');
-  const [disableCode, setDisableCode] = useState('');
-  const [disableUseRecovery, setDisableUseRecovery] = useState(false);
-  const [status, setStatus] = useState<string | null>(null);
-
-  const changePwd = useMutation({
-    mutationFn: () =>
-      apiRequest('/api/v1/auth/change-password', {
-        method: 'POST',
-        body: JSON.stringify({ currentPassword, newPassword }),
-      }),
-    onSuccess: () => {
-      setCurrentPassword('');
-      setNewPassword('');
-      setStatus('Password updated successfully.');
-      onPasswordChanged?.();
-    },
-    onError: (e: Error) => setStatus(e.message),
-  });
-
-  const beginMfa = useMutation({
-    mutationFn: () => {
-      if (!mfaPassword) return Promise.reject(new Error('Enter your current password to begin MFA enrollment.'));
-      return apiRequest<MfaSetupResponse>('/api/v1/auth/mfa/setup', {
-        method: 'POST',
-        body: JSON.stringify({ currentPassword: mfaPassword }),
-      });
-    },
-    onSuccess: (data) => {
-      setMfaPassword('');
-      setSetupData(data);
-      setStatus('Add the Base32 secret or otpauth URI to Google Authenticator, then enter a 6-digit code below to activate.');
-    },
-    onError: (e: Error) => setStatus(e.message),
-  });
-
-  const confirmMfa = useMutation({
-    mutationFn: () =>
-      apiRequest('/api/v1/auth/mfa/verify', {
-        method: 'POST',
-        body: JSON.stringify({ totpCode: verifyCode }),
-      }),
-    onSuccess: () => {
-      setVerifyCode('');
-      setSetupData(null);
-      setStatus('Offline Google Authenticator TOTP MFA is now ENABLED on your account.');
-      onMfaStatusChanged?.();
-    },
-    onError: (e: Error) => setStatus(e.message),
-  });
-
-  const disableMfa = useMutation({
-    mutationFn: () =>
-      apiRequest('/api/v1/auth/mfa/disable', {
-        method: 'POST',
-        body: JSON.stringify({
-          currentPassword: disablePassword,
-          totpCode: !disableUseRecovery && disableCode.trim() ? disableCode.trim() : null,
-          recoveryCode: disableUseRecovery && disableCode.trim() ? disableCode.trim() : null,
-        }),
-      }),
-    onSuccess: () => {
-      setDisablePassword('');
-      setDisableCode('');
-      setStatus('TOTP MFA has been disabled on your account.');
-      onMfaStatusChanged?.();
-    },
-    onError: (e: Error) => setStatus(e.message),
-  });
-
-  return (
-    <div className="space-y-4">
-      <section className="rounded-md border border-[#E2E5E9] bg-white p-5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-base font-bold text-[#24364B]">
-            {hideMfaSection
-              ? 'Password Update Required Before Continuing'
-              : 'Account Security: Password & Offline Google Authenticator (TOTP)'}
-          </h2>
-          {onSignOut ? (
-            <button
-              type="button"
-              onClick={onSignOut}
-              className="rounded border border-[#C9CFD7] px-3 py-1 text-xs font-semibold text-[#24364B]"
-            >
-              Sign Out
-            </button>
-          ) : null}
-        </div>
-        {status ? <div className="mt-3 rounded border border-[#C0D4EA] bg-[#EEF4FA] px-3 py-2 text-xs text-[#244A75]">{status}</div> : null}
-
-        <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <input type="password" aria-label="Current password" placeholder="Current password" className="rounded border border-[#C9CFD7] px-3 py-1.5 text-sm" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} />
-          <input type="password" aria-label="New password" placeholder="New password (min 8 chars)" className="rounded border border-[#C9CFD7] px-3 py-1.5 text-sm" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} />
-          <button type="button" disabled={changePwd.isPending} className="rounded bg-[#24364B] px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50" onClick={() => changePwd.mutate()}>
-            Update Password
-          </button>
-        </div>
-
-        {!hideMfaSection ? (
-          <div className="mt-6 border-t border-[#E2E5E9] pt-4">
-            <div className="flex items-center gap-2 text-xs">
-              <span className="font-semibold text-[#20252B]">Offline TOTP MFA Status:</span>
-              <span className="rounded border border-[#C0D4EA] bg-[#EEF4FA] px-2 py-0.5 font-mono font-semibold text-[#244A75]">
-                {mfaEnabled ? 'ENABLED' : 'NOT ENABLED'}
-              </span>
+            <div>
+              <label htmlFor="auth-password" className="block text-xs font-semibold text-[#20252B]">
+                Password
+              </label>
+              <input
+                id="auth-password"
+                type="password"
+                placeholder="Enter password"
+                className="mt-1 w-full rounded border border-[#C9CFD7] px-3 py-2 text-sm"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                required
+              />
             </div>
 
-            {mfaEnabled ? (
-              <div className="mt-3 space-y-2 rounded border border-[#E2E5E9] bg-[#F7F7F5] p-3 text-xs">
+            {mfaChallenge ? (
+              <div className="space-y-2 rounded-md border border-[#C5D4E6] bg-[#EEF4FA] p-3">
                 <div className="flex items-center justify-between">
-                  <span className="font-semibold text-[#20252B]">Disable Google Authenticator MFA</span>
+                  <label htmlFor={useRecoveryCode ? 'auth-recovery' : 'auth-totp'} className="block text-xs font-semibold text-[#1E3A5F]">
+                    {useRecoveryCode ? 'Single-Use Recovery Code' : 'Google Authenticator 6-Digit Code'}
+                  </label>
                   <button
                     type="button"
-                    className="font-semibold text-[#315E91] underline"
+                    className="text-xs font-semibold text-[#1E3A5F] underline"
                     onClick={() => {
-                      setDisableUseRecovery((prev) => !prev);
-                      setDisableCode('');
+                      setUseRecoveryCode((prev) => !prev);
+                      setTotpCode('');
+                      setRecoveryCode('');
                     }}
                   >
-                    {disableUseRecovery ? 'Use 6-digit TOTP code' : 'Use recovery code'}
+                    {useRecoveryCode ? 'Use 6-digit TOTP code' : 'Use recovery code'}
                   </button>
                 </div>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                {useRecoveryCode ? (
                   <input
-                    type="password"
-                    aria-label="Current password to disable MFA"
-                    placeholder="Current password"
-                    className="rounded border border-[#C9CFD7] bg-white px-2.5 py-1.5 text-xs"
-                    value={disablePassword}
-                    onChange={(e) => setDisablePassword(e.target.value)}
+                    id="auth-recovery"
+                    placeholder="XXXXX-XXXXX"
+                    className="w-full rounded border border-[#C9CFD7] bg-white px-3 py-2 font-mono text-sm uppercase tracking-wider"
+                    value={recoveryCode}
+                    onChange={(e) => setRecoveryCode(e.target.value)}
+                    required
                   />
+                ) : (
                   <input
-                    aria-label={disableUseRecovery ? 'Single-use recovery code' : '6-digit TOTP code'}
-                    placeholder={disableUseRecovery ? 'Recovery code (XXXXX-XXXXX)' : '6-digit TOTP code'}
-                    className="rounded border border-[#C9CFD7] bg-white px-2.5 py-1.5 font-mono text-xs"
-                    value={disableCode}
-                    onChange={(e) => setDisableCode(e.target.value)}
+                    id="auth-totp"
+                    inputMode="numeric"
+                    maxLength={6}
+                    placeholder="123456"
+                    className="w-full rounded border border-[#C9CFD7] bg-white px-3 py-2 font-mono text-sm tracking-widest"
+                    value={totpCode}
+                    onChange={(e) => setTotpCode(e.target.value)}
+                    required
                   />
-                  <button
-                    type="button"
-                    disabled={disableMfa.isPending || !disablePassword || !disableCode.trim()}
-                    className="rounded bg-[#B54747] px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
-                    onClick={() => disableMfa.mutate()}
-                  >
-                    Disable MFA
-                  </button>
-                </div>
+                )}
               </div>
-            ) : (
-              <div className="mt-3 space-y-3">
-                <div className="flex flex-wrap gap-2">
-                  <input
-                    type="password"
-                    aria-label="Current password for MFA setup"
-                    placeholder="Confirm current password"
-                    className="rounded border border-[#C9CFD7] px-3 py-1.5 text-xs"
-                    value={mfaPassword}
-                    onChange={(e) => setMfaPassword(e.target.value)}
-                  />
-                  <button
-                    type="button"
-                    disabled={beginMfa.isPending || !mfaPassword}
-                    className="rounded border border-[#24364B] px-3 py-1.5 text-xs font-semibold text-[#24364B] disabled:opacity-50"
-                    onClick={() => beginMfa.mutate()}
-                  >
-                    Set Up Google Authenticator (Offline RFC 6238 TOTP)
-                  </button>
-                </div>
+            ) : null}
 
-                {setupData ? (
-                  <div className="space-y-2 rounded border border-[#E2E5E9] bg-[#F7F7F5] p-3 text-xs">
-                    <div><span className="font-semibold">Manual Setup Key (Base32):</span> <code className="font-mono font-bold text-[#24364B]">{setupData.secretBase32}</code></div>
-                    <div className="break-all"><span className="font-semibold">Authenticator URI:</span> <code className="font-mono text-[11px]">{setupData.otpAuthUri}</code></div>
-                    <div>
-                      <span className="font-semibold">One-Time Recovery Codes (Store Offline):</span>
-                      <div className="mt-1 grid grid-cols-2 gap-1 font-mono sm:grid-cols-4">
-                        {setupData.recoveryCodes.map((c) => <span key={c} className="rounded border border-[#E2E5E9] bg-white px-2 py-0.5">{c}</span>)}
-                      </div>
-                    </div>
-                    <div className="mt-2 flex gap-2">
-                      <input aria-label="6-digit verification code" maxLength={6} placeholder="6-digit TOTP code" className="rounded border border-[#C9CFD7] bg-white px-2.5 py-1 font-mono text-xs" value={verifyCode} onChange={(e) => setVerifyCode(e.target.value)} />
-                      <button type="button" disabled={confirmMfa.isPending} className="rounded bg-[#315E91] px-3 py-1 text-xs font-semibold text-white disabled:opacity-50" onClick={() => confirmMfa.mutate()}>
-                        Verify &amp; Enable MFA
-                      </button>
-                    </div>
-                  </div>
-                ) : null}
-              </div>
-            )}
-          </div>
-        ) : null}
-      </section>
+            <button
+              type="submit"
+              disabled={loginMutation.isPending || bootstrapMutation.isPending}
+              className="w-full rounded bg-[#1E3A5F] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#162C49] disabled:opacity-60"
+            >
+              {loginMutation.isPending || bootstrapMutation.isPending
+                ? 'Signing In...'
+                : isInitialized
+                  ? 'Sign In to Office Workspace'
+                  : 'Create Admin & Start Setup'}
+            </button>
+          </form>
+        </div>
+      </div>
     </div>
   );
 }
 
 function AuthenticatedWorkspace() {
   const qc = useQueryClient();
-  const meQuery = useQuery({
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const meQuery = useQuery<AuthUser | null>({
     queryKey: ['auth-me'],
-    queryFn: () => apiRequest<AuthUser>('/api/v1/auth/me'),
+    queryFn: async () => {
+      try {
+        return await apiRequest<AuthUser>('/api/v1/auth/me');
+      } catch (err) {
+        if (err instanceof ApiClientError && err.status === 401) {
+          return null;
+        }
+        throw err;
+      }
+    },
+  });
+
+  const user = meQuery.data;
+
+  const officeQuery = useQuery({
+    queryKey: ['office-profile'],
+    queryFn: () => apiRequest<OfficeProfile>('/api/v1/platform/office'),
+    enabled: Boolean(user && !user.mustChangePassword),
+  });
+
+  const healthQuery = useQuery({
+    queryKey: ['lan-health'],
+    queryFn: () => apiRequest<HealthResponse>('/api/v1/health'),
+    enabled: Boolean(user && !user.mustChangePassword),
+    refetchInterval: 60_000,
   });
 
   const logoutMutation = useMutation({
     mutationFn: () => apiRequest('/api/v1/auth/logout', { method: 'POST' }),
     onSuccess: () => {
-      // Wipe all cached PII & financial queries on shared office workstations upon sign-out
+      // Wipe all cached PII & financial queries on shared office workstations and return immediately to Sign In
       qc.clear();
-      qc.invalidateQueries({ queryKey: ['auth-me'] });
+      qc.setQueryData(['auth-me'], null);
     },
   });
 
   if (meQuery.isLoading) {
-    return <div className="p-8 text-sm text-[#596375]">Loading office session...</div>;
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#F7F7F5] text-sm font-medium text-[#596375]">
+        Loading cooperative office session...
+      </div>
+    );
   }
 
-  if (meQuery.isError || !meQuery.data) {
-    return <AuthGate onAuthenticated={() => { qc.clear(); qc.invalidateQueries({ queryKey: ['auth-me'] }); }} />;
+  if (!user) {
+    return (
+      <AuthGate
+        onAuthenticated={(loggedInUser) => {
+          // Clear any prior workstation cache and immediately populate auth-me for zero-latency transition
+          qc.clear();
+          qc.setQueryData(['auth-me'], loggedInUser);
+        }}
+      />
+    );
   }
 
-  if (meQuery.data.mustChangePassword) {
+  if (user.mustChangePassword) {
     return (
       <div className="min-h-screen bg-[#F7F7F5] p-6">
         <div className="mx-auto max-w-2xl">
@@ -614,79 +432,192 @@ function AuthenticatedWorkspace() {
     );
   }
 
-  return (
-    <div className="min-h-screen bg-[#F7F7F5] text-[#20252B]">
-      <header className="border-b border-[#E2E5E9] bg-white px-4 py-3 sm:px-6">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2">
-          <div>
-            <h1 className="text-base font-bold text-[#24364B]">DiCoPro MPC — Local Cooperative Server</h1>
-            <p className="text-xs text-[#596375]">
-              Signed in: {meQuery.data.fullName} ({meQuery.data.role})
-            </p>
+  const office = officeQuery.data;
+  const isLive = office?.onboardingState === 'LIVE_OPERATIONS';
+  const healthUp = healthQuery.data?.status === 'UP' && healthQuery.data?.database === 'UP';
+
+  const visibleGroups = NAV_GROUPS.map((g) => ({
+    ...g,
+    items: g.items.filter((item) => hasRole(user.role, item.roles)),
+  })).filter((g) => g.items.length > 0);
+
+  const renderSidebarLinks = (closeOnNav: boolean) => (
+    <nav className="flex-1 space-y-5 overflow-y-auto px-3 py-4" aria-label="Cooperative modules">
+      {visibleGroups.map((group) => (
+        <div key={group.heading}>
+          <p className="px-2.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+            {group.heading}
+          </p>
+          <div className="mt-1.5 space-y-0.5">
+            {group.items.map((item) => {
+              const Icon = item.icon;
+              return (
+                <NavLink
+                  key={item.to}
+                  to={item.to}
+                  end={item.end}
+                  onClick={() => {
+                    if (closeOnNav) setMobileMenuOpen(false);
+                  }}
+                  className={({ isActive }) =>
+                    `flex items-center gap-2.5 rounded-md px-2.5 py-2 text-xs font-medium transition ${
+                      isActive
+                        ? 'bg-white/15 font-semibold text-white'
+                        : 'text-slate-200 hover:bg-white/10 hover:text-white'
+                    }`
+                  }
+                >
+                  <Icon className="h-4 w-4 shrink-0" />
+                  <span className="truncate">{item.label}</span>
+                </NavLink>
+              );
+            })}
           </div>
-          <nav className="flex flex-wrap items-center gap-2 text-xs">
-            <NavLink to="/" className="rounded border border-[#E2E5E9] px-3 py-1.5 font-medium">
-              Onboarding
-            </NavLink>
-            <NavLink to="/policies" className="rounded border border-[#E2E5E9] px-3 py-1.5 font-medium">
-              Policies
-            </NavLink>
-            <NavLink to="/accounting" className="rounded border border-[#E2E5E9] px-3 py-1.5 font-medium">
-              Accounting &amp; Treasury
-            </NavLink>
-            <NavLink to="/members" className="rounded border border-[#E2E5E9] px-3 py-1.5 font-medium">
-              Members
-            </NavLink>
-            <NavLink to="/capital" className="rounded border border-[#E2E5E9] px-3 py-1.5 font-medium">
-              CBU &amp; Savings
-            </NavLink>
-            <NavLink to="/lending" className="rounded border border-[#E2E5E9] px-3 py-1.5 font-medium">
-              Lending
-            </NavLink>
-            <NavLink to="/commercial" className="rounded border border-[#E2E5E9] px-3 py-1.5 font-medium">
-              Commercial &amp; PDFs
-            </NavLink>
-            <NavLink to="/migration" className="rounded border border-[#E2E5E9] px-3 py-1.5 font-medium">
-              Migration &amp; Backups
-            </NavLink>
-            <NavLink to="/audit" className="rounded border border-[#E2E5E9] px-3 py-1.5 font-medium">
-              Audit Trail
-            </NavLink>
-            <NavLink to="/security" className="rounded border border-[#E2E5E9] px-3 py-1.5 font-medium">
-              Security &amp; MFA
-            </NavLink>
-            <button
-              type="button"
-              onClick={() => logoutMutation.mutate()}
-              className="rounded border border-[#C9CFD7] px-3 py-1.5 font-semibold text-[#24364B]"
-            >
-              Sign Out
-            </button>
-          </nav>
         </div>
-      </header>
-      <main className="mx-auto max-w-7xl p-4 sm:p-6">
-        <Routes>
-          <Route path="/policies" element={<PolicyDashboardPage />} />
-          <Route path="/accounting" element={<AccountingTreasuryPage />} />
-          <Route path="/members" element={<MembershipPage />} />
-          <Route path="/capital" element={<CapitalDepositsPage />} />
-          <Route path="/lending" element={<LendingPage />} />
-          <Route path="/commercial" element={<CommercialDocumentsPage />} />
-          <Route path="/migration" element={<MigrationAndBackupsPage />} />
-          <Route path="/audit" element={<AuditTrailPage />} />
-          <Route
-            path="/security"
-            element={
-              <SecurityMfaPage
-                mfaEnabled={Boolean(meQuery.data.mfaEnabled)}
-                onMfaStatusChanged={() => qc.invalidateQueries({ queryKey: ['auth-me'] })}
-              />
+      ))}
+    </nav>
+  );
+
+  return (
+    <div className="flex min-h-screen bg-[#F7F7F5] text-[#20252B]">
+      {/* Desktop Deep Navy Sidebar */}
+      <aside className="hidden w-64 shrink-0 flex-col bg-[#1E3A5F] text-white lg:flex">
+        <div className="border-b border-white/10 px-4 py-4">
+          <p className="text-[10px] font-bold uppercase tracking-widest text-slate-300">Cooperative Core</p>
+          <p className="mt-0.5 truncate text-sm font-bold">{office?.cooperativeName ?? 'DiCoPro MPC'}</p>
+          <p className="truncate text-[11px] text-slate-300">{office?.branchName ?? 'Main Office'}</p>
+        </div>
+        {renderSidebarLinks(false)}
+        <div className="border-t border-white/10 p-3">
+          <NavLink
+            to="/security"
+            className={({ isActive }) =>
+              `flex items-center gap-2 rounded-md px-2.5 py-2 text-xs font-medium ${
+                isActive ? 'bg-white/15 font-semibold text-white' : 'text-slate-200 hover:bg-white/10'
+              }`
             }
-          />
-          <Route path="*" element={<OnboardingSetupPage />} />
-        </Routes>
-      </main>
+          >
+            <ShieldCheck className="h-4 w-4 shrink-0" />
+            <span>Security &amp; MFA</span>
+          </NavLink>
+        </div>
+      </aside>
+
+      {/* Mobile Collapsible Sidebar Drawer */}
+      {mobileMenuOpen ? (
+        <div className="fixed inset-0 z-50 flex lg:hidden" role="dialog" aria-modal="true" aria-label="Navigation menu">
+          <div className="fixed inset-0 bg-slate-950/50" onClick={() => setMobileMenuOpen(false)} aria-hidden="true" />
+          <aside className="relative z-10 flex w-64 flex-col bg-[#1E3A5F] text-white shadow-xl">
+            <div className="flex items-center justify-between border-b border-white/10 px-4 py-4">
+              <div>
+                <p className="text-sm font-bold">{office?.cooperativeName ?? 'DiCoPro MPC'}</p>
+                <p className="text-[11px] text-slate-300">{office?.branchName ?? 'Main Office'}</p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close navigation"
+                onClick={() => setMobileMenuOpen(false)}
+                className="rounded p-1 text-slate-200 hover:bg-white/10"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            {renderSidebarLinks(true)}
+          </aside>
+        </div>
+      ) : null}
+
+      {/* Main Column */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* Top Context Bar */}
+        <header className="sticky top-0 z-30 border-b border-[#E2E5E9] bg-white px-4 py-2.5 sm:px-6">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                aria-label="Open navigation menu"
+                onClick={() => setMobileMenuOpen(true)}
+                className="rounded border border-[#D5DAE0] p-1.5 text-[#1E3A5F] lg:hidden"
+              >
+                <Menu className="h-4 w-4" />
+              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm font-bold text-[#1E3A5F]">
+                  {office?.cooperativeName ?? 'DiCoPro MPC'}
+                </span>
+                <span className="hidden text-xs text-[#596375] sm:inline">· {office?.branchName ?? 'Main Office'}</span>
+                <StatusBadge
+                  status={isLive ? 'LIVE_OPERATIONS' : 'PENDING_APPROVAL'}
+                  label={formatOnboardingLabel(office?.onboardingState)}
+                  tone={isLive ? 'emerald' : 'amber'}
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5 text-xs">
+              <span className="hidden items-center gap-1.5 rounded border border-[#E2E5E9] bg-[#FAFBF9] px-2.5 py-1 font-mono text-[11px] text-[#596375] md:inline-flex">
+                <span className={`h-2 w-2 rounded-full ${healthUp ? 'bg-emerald-500' : 'bg-amber-500'}`} />
+                LAN {healthUp ? 'Online' : 'Checking'} · {healthQuery.data?.businessDate ?? getManilaBusinessDate()}
+              </span>
+
+              <NavLink
+                to="/security"
+                className="inline-flex items-center gap-1.5 rounded border border-[#E2E5E9] bg-[#FAFBF9] px-2.5 py-1 font-medium text-[#1E3A5F] hover:bg-[#EEF4FA]"
+              >
+                <ShieldCheck className="h-3.5 w-3.5 text-[#1E3A5F]" />
+                <span>{user.fullName}</span>
+                <span className="text-[#596375]">· {formatRoleLabel(user.role)}</span>
+              </NavLink>
+
+              <button
+                type="button"
+                disabled={logoutMutation.isPending}
+                onClick={() => logoutMutation.mutate()}
+                className="inline-flex items-center gap-1 rounded border border-[#C9CFD7] px-2.5 py-1 font-semibold text-[#1E3A5F] hover:bg-[#F4F5F7] disabled:opacity-50"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                Sign Out
+              </button>
+            </div>
+          </div>
+        </header>
+
+        {/* Active Route Workspace */}
+        <main className="mx-auto w-full max-w-7xl flex-1 p-4 sm:p-6">
+          <Routes>
+            <Route
+              path="/"
+              element={
+                office && !isLive && hasRole(user.role, [ROLES.BranchHead, ROLES.Bookkeeper, ROLES.SystemAdmin]) ? (
+                  <SystemAdminPage />
+                ) : (
+                  <DashboardPage userRole={user.role} office={office} />
+                )
+              }
+            />
+            <Route path="/members" element={<MembershipPage userRole={user.role} />} />
+            <Route path="/capital" element={<CapitalDepositsPage />} />
+            <Route path="/lending" element={<LendingPage />} />
+            <Route path="/commercial" element={<CommercialDocumentsPage />} />
+            <Route path="/treasury" element={<TreasuryPage />} />
+            <Route path="/accounting" element={<AccountingPage onboardingState={office?.onboardingState} />} />
+            <Route path="/policies" element={<PolicyDashboardPage onboardingState={office?.onboardingState} />} />
+            <Route path="/staff" element={<StaffRolesPage />} />
+            <Route path="/audit" element={<AuditTrailPage />} />
+            <Route path="/admin/system" element={<SystemAdminPage />} />
+            <Route
+              path="/security"
+              element={
+                <SecurityMfaPage
+                  mfaEnabled={Boolean(user.mfaEnabled)}
+                  onMfaStatusChanged={() => qc.invalidateQueries({ queryKey: ['auth-me'] })}
+                />
+              }
+            />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </main>
+      </div>
     </div>
   );
 }
