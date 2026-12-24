@@ -15,7 +15,7 @@ namespace DiCoPro.IntegrationTests;
 public sealed class AccountingAndTreasuryIntegrationTests(DisposablePostgresFixture pg)
 {
     [Fact]
-    public async Task BankEx001_002_TransferSymmetry_UnbalancedRejection_Reversal_And_Immutability()
+    public async Task InterAccountTransferSymmetry_UnbalancedRejection_MakerCheckerReversal_And_Immutability()
     {
         var db = await pg.CreateIsolatedDatabaseAsync("acct");
         await using var factory = TestHostFactory.Create(db);

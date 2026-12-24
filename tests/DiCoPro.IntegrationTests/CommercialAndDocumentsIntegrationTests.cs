@@ -19,7 +19,7 @@ namespace DiCoPro.IntegrationTests;
 public sealed class CommercialAndDocumentsIntegrationTests(DisposablePostgresFixture pg)
 {
     [Fact]
-    public async Task PatEx005_PartialPaymentAr_SerialDeduplication_AllFiveQuestPdfsVerifiedByPdfPig_And_Immutability()
+    public async Task CommercialPartialPaymentAr_SerialDeduplication_AllFiveDbBoundPdfs_And_Immutability()
     {
         var db = await pg.CreateIsolatedDatabaseAsync("comm");
         await using var factory = TestHostFactory.Create(db);

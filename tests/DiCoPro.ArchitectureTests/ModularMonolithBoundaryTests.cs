@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Text.RegularExpressions;
 using DiCoPro.BuildingBlocks;
 using DiCoPro.Modules.AccountingGl;
 using DiCoPro.Modules.AuditPrivacy;
@@ -31,6 +32,34 @@ public sealed class ModularMonolithBoundaryTests
         typeof(CommercialPatronageModuleInstaller).Assembly
     ];
 
+    private static readonly Assembly[] FinancialModuleAssemblies =
+    [
+        typeof(AccountingGlModuleInstaller).Assembly,
+        typeof(TreasuryModuleInstaller).Assembly,
+        typeof(CapitalDepositsModuleInstaller).Assembly,
+        typeof(LendingModuleInstaller).Assembly,
+        typeof(CommercialPatronageModuleInstaller).Assembly,
+        typeof(PolicyRulesModuleInstaller).Assembly
+    ];
+
+    private static readonly Dictionary<string, string> ModuleSchemaOwnership = new(StringComparer.Ordinal)
+    {
+        ["AuditPrivacy"] = "audit",
+        ["PlatformTenancy"] = "platform",
+        ["PolicyRules"] = "policy",
+        ["AccountingGl"] = "accounting",
+        ["Treasury"] = "treasury",
+        ["Membership"] = "membership",
+        ["CapitalDeposits"] = "capital",
+        ["Documents"] = "documents",
+        ["Lending"] = "lending",
+        ["CommercialPatronage"] = "commercial"
+    };
+
+    private static readonly Regex SchemaTableReferenceRegex = new(
+        @"\b(audit|platform|policy|accounting|treasury|membership|capital|documents|lending|commercial)\.([a-z][a-z0-9_]*)\b",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
     [Fact]
     public void ModuleImplementations_MustNeverReferenceAnotherModuleImplementation()
     {
@@ -50,6 +79,47 @@ public sealed class ModularMonolithBoundaryTests
             Assert.True(
                 forbidden.Count == 0,
                 $"Module '{selfName}' illegally references module implementation(s): {string.Join(", ", forbidden)}. Only *.Contracts assemblies may be referenced.");
+        }
+    }
+
+    [Fact]
+    public void ModuleContracts_MustNeverReferenceModuleImplementationsOrInfrastructurePackages()
+    {
+        var allModuleImplementationNames = ModuleImplementationAssemblies
+            .Select(a => a.GetName().Name!)
+            .ToHashSet(StringComparer.Ordinal);
+
+        string[] forbiddenInfrastructurePrefixes =
+        [
+            "Npgsql",
+            "Microsoft.EntityFrameworkCore",
+            "Microsoft.AspNetCore",
+            "QuestPDF"
+        ];
+
+        var contractsAssemblies = ModuleImplementationAssemblies
+            .SelectMany(a => a.GetReferencedAssemblies())
+            .Where(r => r.Name is not null && r.Name.EndsWith(".Contracts", StringComparison.Ordinal))
+            .DistinctBy(r => r.Name)
+            .Select(Assembly.Load)
+            .ToList();
+
+        Assert.Equal(10, contractsAssemblies.Count);
+
+        foreach (var contractAssembly in contractsAssemblies)
+        {
+            var contractName = contractAssembly.GetName().Name!;
+            var forbidden = contractAssembly
+                .GetReferencedAssemblies()
+                .Select(r => r.Name!)
+                .Where(refName =>
+                    allModuleImplementationNames.Contains(refName) ||
+                    forbiddenInfrastructurePrefixes.Any(p => refName.StartsWith(p, StringComparison.Ordinal)))
+                .ToList();
+
+            Assert.True(
+                forbidden.Count == 0,
+                $"Contracts assembly '{contractName}' illegally references implementation/infrastructure: {string.Join(", ", forbidden)}");
         }
     }
 
@@ -80,8 +150,12 @@ public sealed class ModularMonolithBoundaryTests
     }
 
     [Fact]
-    public void FinancialAndDomainContracts_MustNeverUseFloatingPointTypes()
+    public void FinancialDomainContractsAndServices_MustNeverUseFloatingPointTypes()
     {
+        var financialSet = FinancialModuleAssemblies
+            .Select(a => a.GetName().Name!)
+            .ToHashSet(StringComparer.Ordinal);
+
         var inspectedAssemblies = ModuleImplementationAssemblies
             .Append(typeof(Money).Assembly)
             .Concat(ModuleImplementationAssemblies.SelectMany(a => a.GetReferencedAssemblies()
@@ -89,31 +163,61 @@ public sealed class ModularMonolithBoundaryTests
                 .Select(Assembly.Load)))
             .DistinctBy(a => a.FullName);
 
+        const BindingFlags MemberFlags =
+            BindingFlags.Public | BindingFlags.NonPublic |
+            BindingFlags.Instance | BindingFlags.Static |
+            BindingFlags.DeclaredOnly;
+
         var violations = new List<string>();
 
         foreach (var assembly in inspectedAssemblies)
         {
+            var isFinancialModule = financialSet.Contains(assembly.GetName().Name!);
+
             var targetTypes = assembly.GetTypes().Where(t =>
                 t.Namespace is not null &&
+                !t.Name.StartsWith("<", StringComparison.Ordinal) &&
                 (t.Namespace.Contains(".Domain", StringComparison.Ordinal) ||
                  t.Namespace.Contains(".Contracts", StringComparison.Ordinal) ||
-                 t.Namespace.StartsWith("DiCoPro.BuildingBlocks", StringComparison.Ordinal)));
+                 t.Namespace.StartsWith("DiCoPro.BuildingBlocks", StringComparison.Ordinal) ||
+                 (isFinancialModule && t.Namespace.Contains(".Infrastructure", StringComparison.Ordinal))));
 
             foreach (var type in targetTypes)
             {
-                foreach (var prop in type.GetProperties(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly))
+                foreach (var prop in type.GetProperties(MemberFlags))
                 {
-                    if (IsFloatType(prop.PropertyType))
+                    if (ContainsFloatType(prop.PropertyType))
                     {
                         violations.Add($"{type.FullName}.{prop.Name} ({prop.PropertyType.Name})");
                     }
                 }
 
-                foreach (var field in type.GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly))
+                foreach (var field in type.GetFields(MemberFlags))
                 {
-                    if (IsFloatType(field.FieldType))
+                    if (ContainsFloatType(field.FieldType))
                     {
                         violations.Add($"{type.FullName}.{field.Name} ({field.FieldType.Name})");
+                    }
+                }
+
+                foreach (var method in type.GetMethods(MemberFlags))
+                {
+                    if (method.IsSpecialName)
+                    {
+                        continue;
+                    }
+
+                    if (ContainsFloatType(method.ReturnType))
+                    {
+                        violations.Add($"{type.FullName}.{method.Name}() returns {method.ReturnType.Name}");
+                    }
+
+                    foreach (var param in method.GetParameters())
+                    {
+                        if (ContainsFloatType(param.ParameterType))
+                        {
+                            violations.Add($"{type.FullName}.{method.Name}({param.Name}: {param.ParameterType.Name})");
+                        }
                     }
                 }
             }
@@ -121,7 +225,59 @@ public sealed class ModularMonolithBoundaryTests
 
         Assert.True(
             violations.Count == 0,
-            $"Floating-point types are forbidden in financial domain/contracts: {string.Join("; ", violations)}");
+            $"Floating-point types are forbidden in financial domain, contracts, and financial infrastructure services: {string.Join("; ", violations)}");
+    }
+
+    [Fact]
+    public void ModuleImplementations_MustNeverContainCrossSchemaSqlReferences()
+    {
+        var repoRoot = FindRepositoryRoot();
+        var modulesRoot = Path.Combine(repoRoot, "src", "Modules");
+        Assert.True(Directory.Exists(modulesRoot), $"Expected modules root directory at {modulesRoot}");
+
+        var violations = new List<string>();
+
+        foreach (var (moduleFolder, ownedSchema) in ModuleSchemaOwnership)
+        {
+            var implDir = Path.Combine(modulesRoot, moduleFolder, $"DiCoPro.Modules.{moduleFolder}");
+            Assert.True(Directory.Exists(implDir), $"Expected module implementation directory at {implDir}");
+
+            foreach (var file in Directory.EnumerateFiles(implDir, "*.cs", SearchOption.AllDirectories))
+            {
+                if (file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) ||
+                    file.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var lines = File.ReadAllLines(file);
+                for (var i = 0; i < lines.Length; i++)
+                {
+                    var trimmed = lines[i].TrimStart();
+                    if (trimmed.StartsWith("//", StringComparison.Ordinal) ||
+                        trimmed.StartsWith("/*", StringComparison.Ordinal) ||
+                        trimmed.StartsWith("*", StringComparison.Ordinal) ||
+                        trimmed.StartsWith("using ", StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    foreach (Match match in SchemaTableReferenceRegex.Matches(lines[i]))
+                    {
+                        var referencedSchema = match.Groups[1].Value;
+                        if (!string.Equals(referencedSchema, ownedSchema, StringComparison.Ordinal))
+                        {
+                            var relPath = Path.GetRelativePath(repoRoot, file);
+                            violations.Add($"{relPath}:{i + 1} ({moduleFolder} owns '{ownedSchema}', illegally referenced '{match.Value}')");
+                        }
+                    }
+                }
+            }
+        }
+
+        Assert.True(
+            violations.Count == 0,
+            $"Cross-schema SQL references violate modular monolith schema boundaries: {string.Join("; ", violations)}");
     }
 
     [Fact]
@@ -138,9 +294,39 @@ public sealed class ModularMonolithBoundaryTests
         Assert.Equal(10, installers.Select(i => i.ModuleName).Distinct(StringComparer.Ordinal).Count());
     }
 
-    private static bool IsFloatType(Type type)
+    private static bool ContainsFloatType(Type type)
     {
-        var underlying = Nullable.GetUnderlyingType(type) ?? type;
-        return underlying == typeof(float) || underlying == typeof(double);
+        if (type == typeof(float) || type == typeof(double))
+        {
+            return true;
+        }
+
+        if (type.IsByRef || type.IsArray)
+        {
+            return type.GetElementType() is { } elem && ContainsFloatType(elem);
+        }
+
+        if (type.IsGenericType)
+        {
+            return type.GetGenericArguments().Any(ContainsFloatType);
+        }
+
+        return false;
+    }
+
+    private static string FindRepositoryRoot()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "DiCoPro.sln")))
+            {
+                return dir.FullName;
+            }
+
+            dir = dir.Parent;
+        }
+
+        throw new InvalidOperationException("Could not locate DiCoPro.sln from test execution base directory.");
     }
 }

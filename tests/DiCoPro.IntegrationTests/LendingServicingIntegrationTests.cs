@@ -16,7 +16,7 @@ namespace DiCoPro.IntegrationTests;
 public sealed class LendingServicingIntegrationTests(DisposablePostgresFixture pg)
 {
     [Fact]
-    public async Task SchEx006_DerivedPastDue_ManualPenaltyQueue_And_RestEx001_ImmutableRestructure()
+    public async Task DerivedPastDueMonitor_ManualPenaltyReviewQueue_And_ImmutableLoanRestructure()
     {
         var db = await pg.CreateIsolatedDatabaseAsync("serv");
         await using var factory = TestHostFactory.Create(db);
@@ -75,7 +75,7 @@ public sealed class LendingServicingIntegrationTests(DisposablePostgresFixture p
             cvRef = "CV-SERV-001"
         })).StatusCode);
 
-        // 1. SCH-EX-006 Regression: As of 2026-03-15, BOTH Feb 1 & Mar 1 installments are overdue -> exact count == 2!
+        // 1. Derived past-due monitor: As of 2026-03-15, BOTH Feb 1 & Mar 1 installments are overdue -> exact count == 2
         var pastDue = await loClient.GetFromJsonAsync<List<PastDueInstallmentDto>>("/api/v1/loans/servicing/past-due?asOfDate=2026-03-15");
         Assert.NotNull(pastDue);
         Assert.Equal(2, pastDue.Count);
@@ -116,7 +116,7 @@ public sealed class LendingServicingIntegrationTests(DisposablePostgresFixture p
         });
         Assert.Equal(HttpStatusCode.OK, bhWaive.StatusCode);
 
-        // 3. Restructure blocked when unpaid approved penalty / overdue interest remain unsettled (MAT-3!)
+        // 3. Restructure blocked when unpaid approved penalty / overdue interest remain unsettled
         var blockedByArrears = await bhClient.PostJsonIdempotentAsync($"/api/v1/loans/{applied.Id}/restructure", new
         {
             restructureDate = "2026-03-15",

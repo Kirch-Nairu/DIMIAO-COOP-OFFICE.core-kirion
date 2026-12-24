@@ -428,7 +428,7 @@ function AuthenticatedWorkspace() {
   const logoutMutation = useMutation({
     mutationFn: () => apiRequest('/api/v1/auth/logout', { method: 'POST' }),
     onSuccess: () => {
-      // CRITICAL (MAT-15): Wipe all cached PII & financial queries on shared office workstations!
+      // Wipe all cached PII & financial queries on shared office workstations upon sign-out
       qc.clear();
       qc.invalidateQueries({ queryKey: ['auth-me'] });
     },

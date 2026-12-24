@@ -12,7 +12,7 @@ public sealed class LoanCalculationEngineTests
         ["Penalty", "Interest", "Principal", "Other"]);
 
     [Fact]
-    public void FlatAddOn_LoanEx001_ComputesExactNetProceeds_And_FinalInstallmentCentavoResidual()
+    public void StandardSixMonthFlatAddOnLoan_ComputesExactNetProceeds_And_FinalInstallmentCentavoResidual()
     {
         var breakdown = LoanCalculationEngine.ComputeReleaseBreakdown(10_000m, DiCoProRegular);
         Assert.Equal(10_000.00m, breakdown.PrincipalAmount);

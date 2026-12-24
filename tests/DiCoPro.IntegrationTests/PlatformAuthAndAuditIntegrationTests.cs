@@ -22,7 +22,7 @@ public sealed class PlatformAuthAndAuditIntegrationTests(DisposablePostgresFixtu
         // 1. Bootstrap initial BranchHead admin
         var bootResp = await client.PostAsJsonAsync("/api/v1/auth/bootstrap-admin", new
         {
-            username = "branchhead_v2",
+            username = "branchhead_admin",
             fullName = "Elena Villanueva",
             password = "StrongPassword123!",
             role = CooperativeRoles.BranchHead
@@ -42,7 +42,7 @@ public sealed class PlatformAuthAndAuditIntegrationTests(DisposablePostgresFixtu
         // 2. Login as BranchHead and verify /auth/me
         var loginResp = await client.PostAsJsonAsync("/api/v1/auth/login", new
         {
-            username = "branchhead_v2",
+            username = "branchhead_admin",
             password = "StrongPassword123!"
         });
         Assert.Equal(HttpStatusCode.OK, loginResp.StatusCode);
@@ -54,7 +54,7 @@ public sealed class PlatformAuthAndAuditIntegrationTests(DisposablePostgresFixtu
         var idemKey = Guid.NewGuid().ToString();
         using (var req1 = new HttpRequestMessage(HttpMethod.Post, "/api/v1/platform/users")
         {
-            Content = JsonContent.Create(new { username = "cashier_v2", fullName = "Marisol Bautista", password = "CashierPassword123!", role = CooperativeRoles.Cashier })
+            Content = JsonContent.Create(new { username = "counter_cashier", fullName = "Marisol Bautista", password = "CashierPassword123!", role = CooperativeRoles.Cashier })
         })
         {
             req1.Headers.Add("Idempotency-Key", idemKey);
@@ -64,7 +64,7 @@ public sealed class PlatformAuthAndAuditIntegrationTests(DisposablePostgresFixtu
 
         using (var reqReplay = new HttpRequestMessage(HttpMethod.Post, "/api/v1/platform/users")
         {
-            Content = JsonContent.Create(new { username = "cashier_v2", fullName = "Marisol Bautista", password = "CashierPassword123!", role = CooperativeRoles.Cashier })
+            Content = JsonContent.Create(new { username = "counter_cashier", fullName = "Marisol Bautista", password = "CashierPassword123!", role = CooperativeRoles.Cashier })
         })
         {
             reqReplay.Headers.Add("Idempotency-Key", idemKey);
@@ -115,7 +115,7 @@ public sealed class PlatformAuthAndAuditIntegrationTests(DisposablePostgresFixtu
         using var cashierClient = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
         var cashierLogin = await cashierClient.PostAsJsonAsync("/api/v1/auth/login", new
         {
-            username = "cashier_v2",
+            username = "counter_cashier",
             password = "CashierPassword123!"
         });
         Assert.Equal(HttpStatusCode.OK, cashierLogin.StatusCode);
@@ -140,11 +140,11 @@ public sealed class PlatformAuthAndAuditIntegrationTests(DisposablePostgresFixtu
         using var bruteClient = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
         for (var i = 0; i < 5; i++)
         {
-            var bad = await bruteClient.PostAsJsonAsync("/api/v1/auth/login", new { username = "cashier_v2", password = "WrongPassword!" });
+            var bad = await bruteClient.PostAsJsonAsync("/api/v1/auth/login", new { username = "counter_cashier", password = "WrongPassword!" });
             Assert.Equal(HttpStatusCode.Unauthorized, bad.StatusCode);
         }
 
-        var lockedAttempt = await bruteClient.PostAsJsonAsync("/api/v1/auth/login", new { username = "cashier_v2", password = "CashierPasswordNew1!" });
+        var lockedAttempt = await bruteClient.PostAsJsonAsync("/api/v1/auth/login", new { username = "counter_cashier", password = "CashierPasswordNew1!" });
         Assert.Equal(HttpStatusCode.Unauthorized, lockedAttempt.StatusCode);
         var lockedBody = await lockedAttempt.Content.ReadAsStringAsync();
         Assert.Contains("Invalid username or password", lockedBody, StringComparison.OrdinalIgnoreCase);

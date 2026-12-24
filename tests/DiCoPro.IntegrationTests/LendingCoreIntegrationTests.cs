@@ -18,7 +18,7 @@ namespace DiCoPro.IntegrationTests;
 public sealed class LendingCoreIntegrationTests(DisposablePostgresFixture pg)
 {
     [Fact]
-    public async Task GoldenWorkbook_LoanEx001To005_NonRetroactivePolicy_Concurrency_And_ExactGlParity()
+    public async Task StandardMemberLoanLifecycle_NonRetroactivePolicy_Concurrency_And_ExactGlParity()
     {
         var db = await pg.CreateIsolatedDatabaseAsync("lend");
         await using var factory = TestHostFactory.Create(db);
@@ -62,7 +62,7 @@ public sealed class LendingCoreIntegrationTests(DisposablePostgresFixture pg)
             dateJoined = "2024-01-15"
         })).Content.ReadFromJsonAsync<MemberSummaryDto>();
 
-        // 1. Workbook Golden Regressions LOAN-EX-001..005 (₱10,000; ₱5,000; ₱15,000; ₱8,000; ₱20,000)
+        // 1. Standard cooperative loan principal brackets (₱10,000; ₱5,000; ₱15,000; ₱8,000; ₱20,000)
         decimal[] principals = [10_000m, 5_000m, 15_000m, 8_000m, 20_000m];
         var releasedLoans = new List<LoanDto>();
 
@@ -95,23 +95,23 @@ public sealed class LendingCoreIntegrationTests(DisposablePostgresFixture pg)
             releasedLoans.Add(released);
         }
 
-        // Verify LOAN-EX-001 exact schedule principal sum == ₱10,000.00 (closing 16%*6=96% defect!)
-        var loanEx001 = releasedLoans[0];
-        Assert.Equal(9_650.00m, loanEx001.NetProceedsAmount);
-        Assert.Equal(300.00m, loanEx001.ServiceChargeAmount);
-        Assert.Equal(50.00m, loanEx001.SavingsRetentionAmount);
+        // Verify ₱10,000 loan exact schedule principal sum == ₱10,000.00 (closing legacy 16%*6=96% rounding shortfall)
+        var standardTenThousandLoan = releasedLoans[0];
+        Assert.Equal(9_650.00m, standardTenThousandLoan.NetProceedsAmount);
+        Assert.Equal(300.00m, standardTenThousandLoan.ServiceChargeAmount);
+        Assert.Equal(50.00m, standardTenThousandLoan.SavingsRetentionAmount);
 
-        var sched001 = await bhClient.GetFromJsonAsync<List<LoanInstallmentDto>>($"/api/v1/loans/{loanEx001.Id}/schedule");
-        Assert.Equal(6, sched001!.Count);
-        Assert.Equal(10_000.00m, sched001.Sum(s => s.PrincipalDue));
-        Assert.Equal(1_200.00m, sched001.Sum(s => s.InterestDue));
+        var standardSchedule = await bhClient.GetFromJsonAsync<List<LoanInstallmentDto>>($"/api/v1/loans/{standardTenThousandLoan.Id}/schedule");
+        Assert.Equal(6, standardSchedule!.Count);
+        Assert.Equal(10_000.00m, standardSchedule.Sum(s => s.PrincipalDue));
+        Assert.Equal(1_200.00m, standardSchedule.Sum(s => s.InterestDue));
 
         // Verify member Savings subledger received exact 0.5% retention across all 5 loans (₱290.00 total)
         var capAccts = await bhClient.GetFromJsonAsync<List<CapitalAccountDto>>($"/api/v1/capital/members/{member!.Id}/accounts");
         Assert.Equal(290.00m, capAccts!.Single(a => a.AccountType == CapitalAccountTypes.Savings).CurrentBalance);
 
-        // 2. Non-retroactive policy update: Bookkeeper drafts REGULAR_LOAN v2 at 5%/mo -> Branch Head approves -> loanEx001 stays at 2%/mo!
-        var draftV2 = await bkClient.PostAsJsonAsync("/api/v1/policies/", new
+        // 2. Non-retroactive policy update: Bookkeeper drafts revised REGULAR_LOAN at 5%/mo -> Branch Head approves -> active loan stays at 2%/mo
+        var draftRevisedPolicy = await bkClient.PostAsJsonAsync("/api/v1/policies/", new
         {
             policyDomain = PolicyDomains.LoanProduct,
             policyKey = "REGULAR_LOAN",
@@ -122,17 +122,17 @@ public sealed class LendingCoreIntegrationTests(DisposablePostgresFixture pg)
                 0.05m, 6, 0.03m, 0.005m, 0.00m, 0.01m, 0.03m, 0.02m, 3, 2,
                 ["Penalty", "Interest", "Principal", "Other"])
         });
-        Assert.Equal(HttpStatusCode.Created, draftV2.StatusCode);
-        var v2Body = await draftV2.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
-        var v2Id = v2Body.GetProperty("version").GetProperty("id").GetGuid();
-        Assert.Equal(HttpStatusCode.OK, (await bhClient.PostAsync($"/api/v1/policies/{v2Id}/approve", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.Created, draftRevisedPolicy.StatusCode);
+        var revisedPolicyBody = await draftRevisedPolicy.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
+        var revisedPolicyId = revisedPolicyBody.GetProperty("version").GetProperty("id").GetGuid();
+        Assert.Equal(HttpStatusCode.OK, (await bhClient.PostAsync($"/api/v1/policies/{revisedPolicyId}/approve", null)).StatusCode);
 
-        var loanEx001Reloaded = await bhClient.GetFromJsonAsync<LoanDto>($"/api/v1/loans/{loanEx001.Id}");
-        Assert.Equal(0.02m, loanEx001Reloaded!.MonthlyInterestRate); // untouched!
+        var standardLoanReloaded = await bhClient.GetFromJsonAsync<LoanDto>($"/api/v1/loans/{standardTenThousandLoan.Id}");
+        Assert.Equal(0.02m, standardLoanReloaded!.MonthlyInterestRate); // untouched!
 
-        // 3. Payment with exact Principal/Interest split (closing CR-EX-003 defect) + Idempotency-Key replay + Concurrent payments
+        // 3. Payment with exact Principal/Interest split + Idempotency-Key replay + Concurrent payments
         var idemKey = Guid.NewGuid().ToString();
-        using var payReq1 = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/loans/{loanEx001.Id}/payments")
+        using var payReq1 = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/loans/{standardTenThousandLoan.Id}/payments")
         {
             Content = JsonContent.Create(new { cashBankAccountId = cashOnHand.Id, businessDate = "2026-08-01", amount = 1866.66m, orRef = "OR-PAY-001" })
         };
@@ -144,7 +144,7 @@ public sealed class LendingCoreIntegrationTests(DisposablePostgresFixture pg)
         Assert.Equal(1666.66m, pay1.PrincipalAllocated);
 
         // Replay identical Idempotency-Key -> zero duplicate posting
-        using var payReqReplay = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/loans/{loanEx001.Id}/payments")
+        using var payReqReplay = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/loans/{standardTenThousandLoan.Id}/payments")
         {
             Content = JsonContent.Create(new { cashBankAccountId = cashOnHand.Id, businessDate = "2026-08-01", amount = 1866.66m, orRef = "OR-PAY-001" })
         };
@@ -155,8 +155,8 @@ public sealed class LendingCoreIntegrationTests(DisposablePostgresFixture pg)
         // Two concurrent ₱500 payments serialize cleanly via FOR UPDATE
         var cTasks = new[]
         {
-            bhClient.PostJsonIdempotentAsync($"/api/v1/loans/{loanEx001.Id}/payments", new { cashBankAccountId = cashOnHand.Id, businessDate = "2026-08-15", amount = 500.00m, orRef = "OR-CONC-1" }),
-            bhClient.PostJsonIdempotentAsync($"/api/v1/loans/{loanEx001.Id}/payments", new { cashBankAccountId = cashOnHand.Id, businessDate = "2026-08-15", amount = 500.00m, orRef = "OR-CONC-2" })
+            bhClient.PostJsonIdempotentAsync($"/api/v1/loans/{standardTenThousandLoan.Id}/payments", new { cashBankAccountId = cashOnHand.Id, businessDate = "2026-08-15", amount = 500.00m, orRef = "OR-CONC-1" }),
+            bhClient.PostJsonIdempotentAsync($"/api/v1/loans/{standardTenThousandLoan.Id}/payments", new { cashBankAccountId = cashOnHand.Id, businessDate = "2026-08-15", amount = 500.00m, orRef = "OR-CONC-2" })
         };
         var cResults = await Task.WhenAll(cTasks);
         Assert.All(cResults, r => Assert.Equal(HttpStatusCode.Created, r.StatusCode));
