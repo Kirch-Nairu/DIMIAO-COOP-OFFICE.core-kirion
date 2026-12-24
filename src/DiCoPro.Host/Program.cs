@@ -136,6 +136,7 @@ app.Use(async (context, next) =>
 
 app.UseDefaultFiles();
 app.UseStaticFiles();
+app.UseMiddleware<SessionAndIdempotencyMiddleware>();
 
 var api = app.MapGroup("/api/v1");
 
