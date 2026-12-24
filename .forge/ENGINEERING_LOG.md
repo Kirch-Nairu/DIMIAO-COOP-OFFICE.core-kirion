@@ -19,3 +19,12 @@ Append material engineering events; do not use this as the current-state SSOT.
 - **EVIDENCE:** Independent read-only frozen-SHA review `PASS` (`4e65f70`), `git merge --no-ff` clean (`78b534b`), link & structural check on `forge/plan-and-full-handoff`. Application builds/tests: `NOT_RUN`.
 - **DECISION / OUTCOME:** `main` promoted cleanly; `.forge/ENGINEERING_PLAN.md` and `001-dicopro-v1-full-build.md` staged on `forge/plan-and-full-handoff` for review and promotion.
 - **FOLLOW-UP:** Independently verify `forge/plan-and-full-handoff`, merge into `main`, and deliver exact post-merge `main` SHA inside the ready-to-paste `W-001` Bootstrap Packet.
+
+## 2026-12-24 — `RISK-4` Acceptance Cycles (`W-001` -> `W-002` -> `W-003`) & Promotion to `main`
+
+- **ROLE:** Maintainer (`GLOBAL_SUPERVISED` / `L1_SUPERVISED`) + 2 Independent Frozen-SHA `RISK-4` Reviewers
+- **CANDIDATE/AUTHORITY SHA:** `feat/dicopro-core-system@66a9e68c431b8926c30507668bc3d560af4fbb38` -> merged into `main@c276b6d9547cc1e4da6c107112498372b247da90`
+- **EVENT:** Executed 3 rigorous frozen-SHA review cycles across `W-001` (`f31e5711`, `REWORK`: 9 Critical / 15 Material), `W-002` (`92922c44`, `REWORK`: all prior findings resolved + TOTP MFA & Dev CLI added, 4 new surgical items caught), and `W-003` (`66a9e68c`, dual independent **`PASS`** + 35/35 native PostgreSQL 16 tests + Semantic Naming **`PASS`**). Under explicit Engineer Kirch authorization, promoted `feat/dicopro-core-system` into `main@c276b6d9547cc1e4da6c107112498372b247da90` via `--no-ff` and recorded `.forge/evidence/acceptance/ACCEPTANCE_REPORT_v1_core.md`.
+- **EVIDENCE:** `TESTED` (`exit 0`: `dotnet build --no-incremental` 0 warnings/errors, 6/6 Arch, 9/9 Unit, 20/20 native PG16 Integration, `web` lint/typecheck/build) + `CODE_INSPECTED` (dual independent `PASS`).
+- **DECISION / OUTCOME:** **`ACCEPTED`** and promoted to `main`.
+- **FOLLOW-UP:** Boot local seeded `DiCoPro.Host` + PostgreSQL 16 for live browser UAT & UI inspection.

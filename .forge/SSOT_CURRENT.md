@@ -1,91 +1,80 @@
 # Current Project SSOT
 
-- **LAST UPDATED:** 2026-12-24T17:58:00+08:00
-- **UPDATED UNDER AUTHORITY:** Engineer Kirch Ivan Balite — `NEST-2` Merged to `main` (`78b534b372b40b7f932637b6e68a4490d338376d`) + Master Plan & Full Sequenced Build Handoff (`W-001`) Authorized (2026-12-24)
+- **LAST UPDATED:** 2026-12-24T23:25:00+08:00
+- **UPDATED UNDER AUTHORITY:** Engineer Kirch Ivan Balite — Explicit Promotion of Independently Verified DiCoPro MPC v1 (`feat/dicopro-core-system@66a9e68c431b8926c30507668bc3d560af4fbb38`) into `main@c276b6d9547cc1e4da6c107112498372b247da90`
 
 ## Current authority
 
 - **ACCEPTED BRANCH:** `main`
-- **ACCEPTED SHA:** `78b534b372b40b7f932637b6e68a4490d338376d`
-- **ACTIVE CANDIDATE BRANCH:** `forge/plan-and-full-handoff` (committing `.forge/ENGINEERING_PLAN.md` + `001-dicopro-v1-full-build.md`)
-- **CURRENT PHASE:** Pre-Implementation Governed Master Plan → Ready to Launch Code Writer `W-001` (`V1`–`V10` Sequenced Build)
+- **ACCEPTED SHA:** `c276b6d9547cc1e4da6c107112498372b247da90` (code merge SHA; governance memory commit appended cleanly on `main`)
+- **CURRENT PHASE:** DiCoPro MPC v1 Core System Accepted on `main` → Live Local Browser UAT, UI/UX Polish & Pre-Deployment Office Pilot Readiness
 
 ## System purpose
 
-**DiCoPro MPC — Digital Cooperative Management System** is a standalone, per-building / per-cooperative installable LAN management system replacing fragile Excel workbooks for Philippine agricultural multi-purpose cooperatives (starting with DiCoPro MPC in Dimiao, Bohol — ~773 existing members, 1,200-member capacity). It unifies Membership & NCFRS/Agri profiling, CBU & Savings ledgers, Credit/Lending, Commercial Trading & Patronage, Treasury, Double-Entry Accounting (CDA MC 2022-24), Printable Documents, and Data Privacy controls behind a guided onboarding flow and a tiered Branch-Head configurable business-logic dashboard.
+**DiCoPro MPC — Digital Cooperative Management System** is a standalone, per-building / per-cooperative installable LAN web management system replacing fragile Excel workbooks for Philippine agricultural multi-purpose cooperatives (starting with DiCoPro MPC in Dimiao, Bohol — ~773 existing members, 1,200-member capacity).
 
 ## Architecture
 
-- **Topology:** Standalone local office server installed per cooperative/branch building on office LAN (browser-accessible by multiple staff concurrently, zero internet dependency during operations, automated encrypted local + USB + optional cloud backups). See [ADR-0001](decisions/ADR-0001-standalone-lan-deployment-and-packaging.md).
-- **Pattern:** Modular Monolith — single deployable ASP.NET Core host + single ACID PostgreSQL database partitioned into 10 strictly bounded modules (`PlatformTenancy`, `PolicyRules`, `Membership`, `CapitalDeposits`, `Lending`, `CommercialPatronage`, `Treasury`, `AccountingGl`, `AuditPrivacy`, `Documents`). See [.forge/ARCHITECTURE.md](ARCHITECTURE.md) and [ADR-0002](decisions/ADR-0002-modular-monolith-tech-stack.md).
+- **Topology:** Standalone local office server installed per cooperative/branch building on office LAN (zero internet dependency during daily operations; automated AES-256-GCM encrypted `pg_dump` backups to local disk + removable USB + optional offsite sync). See [ADR-0001](decisions/ADR-0001-standalone-lan-deployment-and-packaging.md).
+- **Pattern:** Modular Monolith — single deployable ASP.NET Core host (`DiCoPro.Host`, `net10.0`) + single ACID PostgreSQL 16 database partitioned into 10 strictly bounded C# modules & 10 PostgreSQL schemas (`platform`, `policy`, `membership`, `capital`, `lending`, `commercial`, `treasury`, `accounting`, `audit`, `documents`) enforced by `DiCoPro.ArchitectureTests`. See [.forge/ARCHITECTURE.md](ARCHITECTURE.md), [.forge/ENGINEERING_PLAN.md](ENGINEERING_PLAN.md), and [ADR-0002](decisions/ADR-0002-modular-monolith-tech-stack.md).
 
 ## Frontend
 
-- **Target:** React + TypeScript SPA (`web/`) served statically by `DiCoPro.Host` on the same LAN origin.
-- **Current State:** `NOT_IMPLEMENTED` (to be scaffolded in `W-001`).
-- **Key Surfaces:** Guided Onboarding & Cut-Off Migration Wizard, Role-Scoped Operational Shell (Member 360°, CBU/Savings, Lending & Manual Penalty Review Queue, Trading/AR, Cash/Bank, GL/Trial Balance), and Tiered Branch-Head Policy Configuration Dashboard with Dry-Run Simulator.
+- **Implemented (`web/`):** React + TypeScript (strict) + Vite + Tailwind CSS + TanStack Query SPA built statically into `src/DiCoPro.Host/wwwroot` (`94 modules`, 0 ESLint/tsc errors).
+- **Surfaces:** AuthGate (Login, Offline RFC 6238 TOTP & Recovery Code challenge, Forced Password Rotation), Security/MFA management, Onboarding Setup, Branch-Head Policy Dashboard + Dry-Run Simulator, Membership + RA 10173 PII Reveal + MIGS Advisory, CBU & Savings, Lending (Origination, Payments, Past-Due Monitor, Manual Penalty Queue, Restructures), Commercial Patronage & AR + Official PDF downloads, Accounting GL & Treasury, and Hybrid Cut-Off Migration & Encrypted Backups.
+- **LAN Safety:** HTTP-LAN-safe `crypto.getRandomValues` RFC 4122 v4 idempotency key generator, per-intent stable idempotency keys + disabled pending buttons, `qc.clear()` logout cache hygiene, `Asia/Manila` business date utility.
 
 ## Backend
 
-- **Target:** ASP.NET Core (.NET C#) modular monolith with native 128-bit `decimal` financial arithmetic, deterministic server-side A4/Half-Letter PDF generation, and Windows Service hosting + scheduled encrypted `pg_dump` backups.
-- **Current State:** `NOT_IMPLEMENTED` (to be scaffolded in `W-001`).
+- **Implemented (`src/`):** 25-project `.NET 10` solution (`DiCoPro.sln`, 0 warnings / 0 errors) with `DiCoPro.BuildingBlocks` (`Money`, `IBusinessClock`, `IUnitOfWork`, `SecurityContext`), 10 bounded `*.Contracts` + implementation modules, `DiCoPro.Host` (Minimal APIs `/api/v1/*`, Windows Service support, startup `.env` loader, atomic `Idempotency-Key` middleware, fail-closed auth & Same-Origin CSRF middleware, `CutOffMigrationService`, `EncryptedBackupService`, and Development-gated `DevCliCommands`).
 
 ## Data
 
-- **Target:** PostgreSQL (ACID relational store, `NUMERIC(14,2)` monetary columns, explicit `DateOnly` `business_date` in `Asia/Manila` separate from UTC `DateTimeOffset` audit stamps, per-module schema isolation, append-only financial ledgers).
-- **Current State:** `NOT_IMPLEMENTED` (Docker Compose dev Postgres + migration harness to be scaffolded in `W-001`).
-- **Onboarding COA Default:** CDA MC 2022-24 (5-digit) preset + optional extended legacy 4-digit (`1010–6090`) preset with `legacy_account_code` mapping.
+- **Implemented:** Native PostgreSQL 16 schema migration installers across all 10 schemas, `NUMERIC(14,2)` monetary columns, `DATE` (`Asia/Manila`) vs `TIMESTAMPTZ` (UTC), DB `REVOKE UPDATE, DELETE, TRUNCATE` append-only immutability on audit/ledger/journal tables, `BEFORE INSERT OR UPDATE` balanced-journal & draft-only line triggers, partial unique index on active journal source events, and global canonical lock order (`capital -> treasury`).
 
 ## Authentication and authorization
 
-- Local staff authentication (offline-capable, Argon2id/PBKDF2 hashing, idle session timeout, zero cloud auth dependency).
-- Role-based access control + maker-checker segregation (`Cashier`, `SalesClerk`, `LoanOfficer`, `Bookkeeper`, `BranchHead`, `AuditOversight`, `SystemAdmin`).
-- Tiered Branch-Head policy authority (operational config direct; financial policies require Effective Date + Board Resolution Ref + Bookkeeper/Oversight second approval, with audited onboarding-only small-branch override). See [ADR-0003](decisions/ADR-0003-tiered-branch-head-policy-governance.md).
-- RA 10173 Data Privacy Act PII masking and append-only access/export audit logging.
+- Local PBKDF2-SHA512 (`210_000` iterations) staff auth with constant-time dummy verification, 5-attempt 15-minute lockout (covering both password and TOTP/recovery MFA challenges), forced initial password rotation, 12h absolute + sliding HTTP-only `SameSite=Strict` cookie sessions, offline RFC 6238 Google Authenticator TOTP MFA with 8 single-use hashed recovery codes, 7 RBAC roles, tiered maker-checker governance, and RA 10173 full 8-field PII masking + `audit.pii_access_logs` + watermarked PDFs.
 
 ## Infrastructure and deployment
 
-- **Production Target:** Windows-first native service installer + local PostgreSQL service on the office server PC/mini-PC, accessible over office LAN browsers; automated encrypted `pg_dump` backups to local disk, removable USB, and optional cloud sync when connectivity exists.
-- **Development Target:** Local .NET SDK + Node.js + Docker Compose PostgreSQL (Linux/Windows compatible).
-- **Current Deployment State:** `NONE`.
+- **Production Packaging:** Windows Service scripts (`ops/windows-service/{install,uninstall}-service.ps1`, `backup-restore-drill.ps1`), startup `.env` loader, and scheduled fail-closed AES-256-GCM `pg_dump` backups (`DICOPRO_BACKUP_KEY_BASE64` / salted PBKDF2-SHA512).
+- **Development Tooling:** `docker-compose.yml` (PG 16) + Development-only `ops/dev-cli.ps1` (`--dev-db-status`, `--dev-seed`, `--dev-stage-cutoff`, `--dev-reset` with loopback-only & `-ConfirmReset` guards).
+- **Current Deployment State:** Accepted locally on `main`; target office host installation not yet executed.
 
 ## External integrations
 
-- **Runtime Mandatory:** `NONE` (strictly offline-capable LAN core).
-- **Optional / Post-Core:** Cloud backup storage sync target (S3-compatible / encrypted offsite folder) when rural internet is available — `NOT_IMPLEMENTED`.
+- **Runtime Mandatory:** `NONE` (100% offline-capable LAN core, including offline Google Authenticator TOTP).
 
 ## Accepted capabilities
 
-- Discovery workbook audit completed (`CODE_INSPECTED` + Python decimal verification against `docs/source/dicopro-mpc-v2-workbook-export.csv`).
-- All 12 core architectural & product decisions locked by Engineer Kirch Ivan Balite (2026-12-24).
-- Zero application runtime capabilities built or accepted yet.
+- Complete DiCoPro MPC v1 across all 10 vertical slices (`V1`–`V10`), all 8 V2 workbook defects closed and regression-tested on native PostgreSQL 16, all 5 official A4/Half-Letter QuestPDF documents byte-verified with `UglyToad.PdfPig`, 773-member synthetic cut-off migration + Opening Balance Lock + real `pg_dump`/`pg_restore` encrypted restore drill verified, offline RFC 6238 TOTP MFA, and Development-gated Dev CLI. See [.forge/evidence/acceptance/ACCEPTANCE_REPORT_v1_core.md](evidence/acceptance/ACCEPTANCE_REPORT_v1_core.md).
 
 ## Known limitations
 
-- No production code, database migrations, frontend shell, or automated tests exist yet.
-- Real cooperative member roster (~773 rows) and active loan contracts have not been inspected (workbook contains fictional `SAMPLE-001..005` rows only); real legacy cut-off formatting must be validated with the Hybrid Migration Wizard's 10–20 member pilot gate before live rollout.
-- Parked for v2 / Phase 2 (explicitly excluded from v1): multi-tenant SaaS, live multi-branch sync, perpetual warehouse inventory & COGS (`5010`), automated Year-End Net Surplus / ISC Dividend & Patronage Refund payout engine, and ESC/POS thermal receipt printers.
+- Live browser Playwright/manual UAT, Docker Compose full-stack boot, and live Windows Service SCM installation (`install-service.ps1`) have not yet been executed (`NOT_RUN` at merge time; live browser UAT starting next).
+- Parked for v2 / Phase 2 (by design): multi-tenant SaaS, live multi-branch sync, perpetual warehouse inventory & COGS (`5010`), automated Year-End Net Surplus / ISC Dividend & Patronage Refund payout engine, and ESC/POS thermal receipt drivers.
+- Minor non-blocking items tracked for post-v1 maintenance: optional at-rest encryption of `totp_secret_base32`, two-step restructure preparer tracking, and TTL expiry on orphaned `IN_PROGRESS` idempotency claims after abrupt power loss.
 
 ## Known risks
 
-- **HIGH — Financial & Accounting Correctness:** Workbook export exhibited 8 systemic calculation/reconciliation defects (Net Proceeds overstating cash by uncollected interest across all 5 loans; 4% principal schedule shortfall; restructure interest-base bug; column shift hiding 66% of past-due arrears; Cash/Bank ignoring ₱4,500 bank transfers; OR/posting mismatch; missing partial-payment AR balance; unposted CBU/Savings under a "zero" TB diff). Mitigated by mandatory invariants in [ADR-0004](decisions/ADR-0004-accounting-lending-and-commercial-invariants.md) and disposable PostgreSQL ledger tests.
-- **HIGH — Rural Power/Hardware Failure:** Standalone local office server faces sudden power loss and disk failure risks. Mitigated by PostgreSQL WAL durability, automated encrypted `pg_dump` + USB/offsite backup rotation, and documented restore drills.
-- **HIGH — PII / RA 10173 Exposure:** Cooperative directory contains sensitive member & farm data. Mitigated by local RBAC, field masking, encrypted backups, and audit logs.
-- **MEDIUM — Small-Branch Staffing Constraints:** Some offices may have overlapping staff roles; mitigated by explicit onboarding-only audited small-branch override rather than weakening core maker-checker defaults.
+- **MEDIUM — Rural Office Hardware / Backup Discipline:** Standalone local PC requires UPS protection and verified daily USB/offsite backup rotation via `backup-restore-drill.ps1`.
+- **MEDIUM — Real Legacy Cut-Off Data Shape:** Real ~773 DiCoPro MPC paper/Excel records have not yet been imported; must execute the 10–20 Member Pilot sign-off gate before full cut-off lock.
+- **LOW — No Remote Git Backup Yet:** Repository is currently local-only (`REMOTE: NONE`); pushing to a private remote is recommended before office rollout.
 
 ## Open work
 
-1. **Immediate Gate:** Promote `forge/plan-and-full-handoff` into `main` so `.forge/ENGINEERING_PLAN.md` and `.forge/handoffs/001-dicopro-v1-full-build.md` are available to `W-001` at exact starting `main` SHA.
-2. **Full v1 Sequenced Build (`W-001`, PLANNED on `feat/dicopro-core-system`):** Execute Verticals `V1` through `V10` per [.forge/ENGINEERING_PLAN.md](ENGINEERING_PLAN.md) with one build-and-test-verified commit per vertical, then return to Maintainer for independent frozen-SHA review (`RISK-4`) and Technical Authority acceptance.
+1. **Immediate (Active):** Boot local `DiCoPro.Host` + seeded native PostgreSQL 16 and perform live browser UAT & UI/UX visual inspection.
+2. **Next:** Polish any UX/visual issues found in live browser UAT, set up a private Git remote + CI workflow, and test Windows Service installer + real 10–20 member pilot migration.
 
 ## Closed decisions
 
-- [ADR-0001: Standalone Per-Building LAN Deployment, Packaging & Backup](decisions/ADR-0001-standalone-lan-deployment-and-packaging.md) (`ACCEPTED` — D1, D2, D12)
-- [ADR-0002: Modular Monolith Tech Stack & Printable Document Strategy](decisions/ADR-0002-modular-monolith-tech-stack.md) (`ACCEPTED` — D3, D10)
-- [ADR-0003: Tiered Branch-Head Policy Governance & Hybrid Cut-Off Migration](decisions/ADR-0003-tiered-branch-head-policy-governance.md) (`ACCEPTED` — D4, D11)
-- [ADR-0004: Accounting, Lending, Commercial Patronage & MIGS Invariants](decisions/ADR-0004-accounting-lending-and-commercial-invariants.md) (`ACCEPTED` — D5, D6, D7, D8, D9)
+- [ADR-0001](decisions/ADR-0001-standalone-lan-deployment-and-packaging.md) (`ACCEPTED` — D1, D2, D12)
+- [ADR-0002](decisions/ADR-0002-modular-monolith-tech-stack.md) (`ACCEPTED` — D3, D10)
+- [ADR-0003](decisions/ADR-0003-tiered-branch-head-policy-governance.md) (`ACCEPTED` — D4, D11)
+- [ADR-0004](decisions/ADR-0004-accounting-lending-and-commercial-invariants.md) (`ACCEPTED` — D5, D6, D7, D8, D9)
 
 ## Current evidence
 
-- `CODE_INSPECTED`: `AGENTS.md`, `docs/discovery/WORKBOOK_DIGEST.md`, `docs/architecture/INITIAL_BRAINSTORM_BRIEF.md`, `docs/source/dicopro-mpc-v2-workbook-export.csv` (verified with read-only Python decimal arithmetic audit, exit `0`, at `main@6d96fdb1e176ee73b6581fa4d536295cb7e3e070`).
-- `NOT_RUN`: Build, unit/integration tests, browser QA, and installer verification (no application code exists yet).
+- `TESTED` (`exit 0` on `66a9e68c` -> merged `main@c276b6d9`): `dotnet build --no-incremental` (0 warnings/0 errors), **35/35 xUnit tests** (6 Architecture + 9 Unit + 20 native PostgreSQL 16 Integration), `npm --prefix web run lint / typecheck / build`.
+- `CODE_INSPECTED`: Dual independent frozen-SHA `RISK-4` reviews **`PASS`** (0 Critical, 0 Material; Semantic Naming **`PASS`**). See [.forge/evidence/acceptance/ACCEPTANCE_REPORT_v1_core.md](evidence/acceptance/ACCEPTANCE_REPORT_v1_core.md).

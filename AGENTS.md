@@ -29,8 +29,8 @@ DiCoPro MPC is a **standalone, per-cooperative / per-branch installable** LAN we
 
 - **DEFAULT BRANCH:** `main`
 - **CURRENT ACCEPTED BRANCH:** `main`
-- **CURRENT ACCEPTED SHA:** `78b534b372b40b7f932637b6e68a4490d338376d`
-- **CURRENT PHASE:** Governed Blueprint & Master Plan Ready → Full Sequenced Vertical Build Handoff (`W-001`, `V1`–`V10`)
+- **CURRENT ACCEPTED SHA:** `c276b6d9547cc1e4da6c107112498372b247da90`
+- **CURRENT PHASE:** DiCoPro MPC v1 Core System Accepted on `main` → Live Browser Runtime UAT & Pre-Deployment Office Readiness
 
 ## Architecture invariants
 
@@ -65,12 +65,13 @@ All agents and writers MUST preserve these invariants unless Engineer Kirch expl
 
 ## Validation expectations
 
-- Until Phase 1 scaffolding is accepted on `main`, no application build/test commands exist (`NOT_RUN`).
-- Once scaffolded, required verification gates scale by risk class (`RISK-0` to `RISK-4`, defined in [.forge/GOVERNANCE.md](.forge/GOVERNANCE.md)):
-  - `dotnet build` + `dotnet test` (including module-boundary architecture tests and disposable PostgreSQL transactional tests for all financial mutations)
+- Authoritative local verification commands (all verified `exit 0` on `main@c276b6d9547cc1e4da6c107112498372b247da90`):
+  - `dotnet build DiCoPro.sln --no-incremental -v minimal` (0 warnings, 0 errors, `net10.0`)
+  - `dotnet test DiCoPro.sln --no-build --verbosity normal` (6 ArchitectureTests + 9 UnitTests + 20 native PostgreSQL 16 IntegrationTests)
   - `npm --prefix web run lint` + `npm --prefix web run typecheck` + `npm --prefix web run build`
-  - Actual rendered PDF byte inspection for receipt/voucher/schedule changes
+  - Actual rendered PDF byte inspection (`UglyToad.PdfPig`) for receipt/voucher/schedule changes
   - Browser runtime verification for UI/workflow changes
+  - Required verification gates scale by risk class (`RISK-0` to `RISK-4`, defined in [.forge/GOVERNANCE.md](.forge/GOVERNANCE.md)).
 
 ## Git policy
 
