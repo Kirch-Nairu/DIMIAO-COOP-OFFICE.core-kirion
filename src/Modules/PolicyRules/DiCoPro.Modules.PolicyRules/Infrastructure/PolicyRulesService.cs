@@ -31,7 +31,7 @@ public sealed class PolicyRulesService(
         await unitOfWork.BeginTransactionAsync(cancellationToken);
         try
         {
-            var effectiveFrom = clock.BusinessDate;
+            var effectiveFrom = new DateOnly(clock.BusinessDate.Year, 1, 1);
             var created = new List<PolicyVersionDto>();
 
             var regularLoan = new LoanProductPolicyPayload(

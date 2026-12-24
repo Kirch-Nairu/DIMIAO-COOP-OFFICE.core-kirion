@@ -6,6 +6,7 @@ import { PolicyDashboardPage } from '../features/policy/PolicyDashboardPage';
 import { AccountingTreasuryPage } from '../features/accounting/AccountingTreasuryPage';
 import { MembershipPage } from '../features/membership/MembershipPage';
 import { CapitalDepositsPage } from '../features/capital/CapitalDepositsPage';
+import { LendingPage } from '../features/lending/LendingPage';
 
 interface AuthStatus {
   initialized: boolean;
@@ -334,6 +335,9 @@ function AuthenticatedWorkspace() {
             <NavLink to="/capital" className="rounded border border-[#E2E5E9] px-3 py-1.5 font-medium">
               CBU &amp; Savings
             </NavLink>
+            <NavLink to="/lending" className="rounded border border-[#E2E5E9] px-3 py-1.5 font-medium">
+              Lending
+            </NavLink>
             <NavLink to="/audit" className="rounded border border-[#E2E5E9] px-3 py-1.5 font-medium">
               Audit Trail
             </NavLink>
@@ -353,6 +357,7 @@ function AuthenticatedWorkspace() {
           <Route path="/accounting" element={<AccountingTreasuryPage />} />
           <Route path="/members" element={<MembershipPage />} />
           <Route path="/capital" element={<CapitalDepositsPage />} />
+          <Route path="/lending" element={<LendingPage />} />
           <Route path="/audit" element={<AuditTrailPage />} />
           <Route path="*" element={<OnboardingSetupPage />} />
         </Routes>
