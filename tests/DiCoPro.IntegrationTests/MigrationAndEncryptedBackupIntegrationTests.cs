@@ -18,8 +18,10 @@ public sealed class MigrationAndEncryptedBackupIntegrationTests(DisposablePostgr
     [Fact]
     public async Task HybridMigration_773Members_PilotGate_OpeningBalanceLock_And_RealAes256GcmPgDumpRestoreDrill()
     {
+        var tempBackupDir = Path.Combine(Path.GetTempPath(), $"dicopro-bkp-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempBackupDir);
         var db = await pg.CreateIsolatedDatabaseAsync("mig");
-        await using var factory = TestHostFactory.Create(db);
+        await using var factory = TestHostFactory.Create(db, backupDir: tempBackupDir, backupKeyBase64: TestHostFactory.TestBackupKeyBase64);
         using var bhClient = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
         using var bkClient = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
 
@@ -111,31 +113,25 @@ public sealed class MigrationAndEncryptedBackupIntegrationTests(DisposablePostgr
         var officeAfterLock = await bhClient.GetFromJsonAsync<OfficeProfileDto>("/api/v1/platform/office");
         Assert.Equal(OnboardingStates.LiveOperations, officeAfterLock!.OnboardingState);
 
-        // 7. Real AES-256-GCM Encrypted pg_dump Backup + Tamper Detection + Real pg_restore Drill into Temp PG 16 DB!
-        var tempBackupDir = Path.Combine(Path.GetTempPath(), $"dicopro-bkp-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(tempBackupDir);
+        // 7. Real AES-256-GCM Encrypted pg_dump Backup + Tamper/Wrong-Key Detection + Contained pg_restore Drill into Temp PG 16 DB!
         try
         {
-            var runBackupResp = await bhClient.PostAsJsonAsync("/api/v1/ops/backups/run", new
-            {
-                outputDirectory = tempBackupDir,
-                passphrase = "TestBackupSecretPassphrase2026!"
-            });
+            var runBackupResp = await bhClient.PostAsync("/api/v1/ops/backups/run", null);
             Assert.Equal(HttpStatusCode.Created, runBackupResp.StatusCode);
             var backupResult = await runBackupResp.Content.ReadFromJsonAsync<EncryptedBackupResultDto>();
             Assert.NotNull(backupResult);
             Assert.True(File.Exists(backupResult.BackupFilePath));
             Assert.True(File.Exists(backupResult.Sha256FilePath));
 
-            // Verify wrong passphrase fails AES-256-GCM decryption cleanly
+            // Verify wrong 32-byte key fails AES-256-GCM decryption cleanly
             var rawEnc = await File.ReadAllBytesAsync(backupResult.BackupFilePath);
-            Assert.ThrowsAny<CryptographicException>(() => EncryptedBackupService.DecryptAes256Gcm(rawEnc, "WrongPassphrase!"));
+            var wrongKey = Enumerable.Repeat((byte)0x5A, 32).ToArray();
+            Assert.ThrowsAny<CryptographicException>(() => EncryptedBackupService.DecryptWithRawKey(rawEnc, wrongKey));
 
-            // Execute full restore drill into disposable PostgreSQL 16 DB -> verifies TB == 0.00 AND all 773 members restored!
+            // Execute full restore drill using safe filename only -> verifies TB == 0.00 AND all 773 members restored!
             var verifyResp = await bhClient.PostAsJsonAsync("/api/v1/ops/backups/verify", new
             {
-                backupFilePath = backupResult.BackupFilePath,
-                passphrase = "TestBackupSecretPassphrase2026!"
+                backupFileName = backupResult.BackupFileName
             });
             Assert.Equal(HttpStatusCode.OK, verifyResp.StatusCode);
             var drill = await verifyResp.Content.ReadFromJsonAsync<BackupRestoreDrillResultDto>();

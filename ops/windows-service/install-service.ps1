@@ -20,6 +20,11 @@ if (-not (Test-Path $envFile)) {
     throw "Missing environment configuration file at $envFile. Copy .env.example and set PostgreSQL and backup credentials first."
 }
 
+$envText = Get-Content -Path $envFile -Raw
+if ($envText -notmatch "DICOPRO_DB_APP_CONNECTION=" -or $envText -notmatch "DICOPRO_BACKUP_KEY_BASE64=" -or $envText -match "CHANGE_ME") {
+    throw "Incomplete or placeholder values detected in $envFile. Configure real PostgreSQL credentials and a 32-byte Base64 DICOPRO_BACKUP_KEY_BASE64 before installing."
+}
+
 Write-Host "Registering Windows Service '$ServiceName' -> $exePath (LAN Port $LanPort)..."
 sc.exe create $ServiceName binPath= "`"$exePath`" --urls http://0.0.0.0:$LanPort" start= auto DisplayName= "DiCoPro MPC Local Cooperative Server" | Out-Null
 sc.exe description $ServiceName "Standalone local office cooperative management, lending, and double-entry accounting server." | Out-Null

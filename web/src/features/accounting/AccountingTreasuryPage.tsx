@@ -46,6 +46,8 @@ export function AccountingTreasuryPage() {
   const qc = useQueryClient();
   const [message, setMessage] = useState<string | null>(null);
   const [transferAmount, setTransferAmount] = useState('1000');
+  const [slipRef, setSlipRef] = useState(() => `DEP-${Date.now().toString().slice(-6)}`);
+  const [transferIdemKey, setTransferIdemKey] = useState(() => createIdempotencyKey());
 
   const accountsQuery = useQuery({
     queryKey: ['treasury-accounts'],
@@ -84,19 +86,23 @@ export function AccountingTreasuryPage() {
       const cash = accountsQuery.data?.find((a) => a.accountCode === 'CASH_ON_HAND');
       const bank = accountsQuery.data?.find((a) => a.accountCode === 'BANK_GENERAL');
       if (!cash || !bank) throw new Error('Seed Cash & Bank accounts first.');
+      const numericAmount = Number(transferAmount);
+      if (!Number.isFinite(numericAmount) || numericAmount <= 0) throw new Error('Enter a valid positive transfer amount.');
       return apiRequest('/api/v1/treasury/transfers', {
         method: 'POST',
-        idempotencyKey: createIdempotencyKey(),
+        idempotencyKey: transferIdemKey,
         body: JSON.stringify({
           fromAccountId: cash.id,
           toAccountId: bank.id,
-          amount: Number(transferAmount),
-          slipRef: `DEP-${Date.now().toString().slice(-5)}`,
+          amount: numericAmount,
+          slipRef,
           remarks: 'Counter cash deposit to Bank - General',
         }),
       });
     },
     onSuccess: () => {
+      setTransferIdemKey(createIdempotencyKey());
+      setSlipRef(`DEP-${Date.now().toString().slice(-6)}`);
       qc.invalidateQueries({ queryKey: ['treasury-accounts'] });
       qc.invalidateQueries({ queryKey: ['trial-balance'] });
       qc.invalidateQueries({ queryKey: ['gl-parity'] });
@@ -142,10 +148,23 @@ export function AccountingTreasuryPage() {
         <div className="mt-4 flex flex-wrap items-end gap-2">
           <div>
             <label htmlFor="xfer-amt" className="block text-xs font-semibold">Deposit Cash on Hand → Bank General (PHP)</label>
-            <input id="xfer-amt" className="mt-1 rounded border border-[#C9CFD7] px-2.5 py-1.5 text-sm tabular-nums" value={transferAmount} onChange={(e) => setTransferAmount(e.target.value)} />
+            <input
+              id="xfer-amt"
+              className="mt-1 rounded border border-[#C9CFD7] px-2.5 py-1.5 text-sm tabular-nums"
+              value={transferAmount}
+              onChange={(e) => {
+                setTransferAmount(e.target.value);
+                setTransferIdemKey(createIdempotencyKey());
+              }}
+            />
           </div>
-          <button type="button" className="rounded bg-[#315E91] px-3 py-2 text-xs font-semibold text-white" onClick={() => transferMutation.mutate()}>
-            Record Inter-Account Transfer
+          <button
+            type="button"
+            disabled={transferMutation.isPending}
+            className="rounded bg-[#315E91] px-3 py-2 text-xs font-semibold text-white disabled:opacity-50"
+            onClick={() => transferMutation.mutate()}
+          >
+            {transferMutation.isPending ? 'Posting...' : 'Record Inter-Account Transfer'}
           </button>
         </div>
       </section>

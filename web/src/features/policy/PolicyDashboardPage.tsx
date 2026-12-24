@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { apiRequest, formatPhp } from '../../shared/apiClient';
+import { apiRequest, formatPhp, getManilaBusinessDate } from '../../shared/apiClient';
 
 interface PolicyVersion {
   id: string;
@@ -95,7 +95,7 @@ export function PolicyDashboardPage() {
         body: JSON.stringify({
           policyDomain: 'LOAN_PRODUCT',
           policyKey: 'REGULAR_LOAN',
-          effectiveFrom: new Date().toISOString().slice(0, 10),
+          effectiveFrom: getManilaBusinessDate(),
           boardResolutionRef: boardRes,
           payload: buildLoanPayload(),
         }),

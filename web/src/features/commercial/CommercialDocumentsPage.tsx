@@ -38,6 +38,7 @@ export function CommercialDocumentsPage() {
   const [amountPaid, setAmountPaid] = useState('300');
   const [cashBankId, setCashBankId] = useState('');
   const [orRef, setOrRef] = useState('');
+  const [saleIdemKey, setSaleIdemKey] = useState(() => createIdempotencyKey());
   const [message, setMessage] = useState<string | null>(null);
 
   const catalogQuery = useQuery({
@@ -65,10 +66,12 @@ export function CommercialDocumentsPage() {
   });
 
   const createSale = useMutation({
-    mutationFn: () =>
-      apiRequest<Invoice>('/api/v1/commercial/invoices', {
+    mutationFn: () => {
+      if (!itemId) return Promise.reject(new Error('Select a catalog product or service first.'));
+      if (Number(amountPaid) > 0 && !cashBankId) return Promise.reject(new Error('Select a Treasury Cash/Bank account when Amount Paid > 0.'));
+      return apiRequest<Invoice>('/api/v1/commercial/invoices', {
         method: 'POST',
-        idempotencyKey: createIdempotencyKey(),
+        idempotencyKey: saleIdemKey,
         body: JSON.stringify({
           buyerName,
           itemId,
@@ -77,8 +80,11 @@ export function CommercialDocumentsPage() {
           cashBankAccountId: Number(amountPaid) > 0 ? cashBankId : null,
           orSiRef: orRef || null,
         }),
-      }),
+      });
+    },
     onSuccess: (inv) => {
+      setSaleIdemKey(createIdempotencyKey());
+      setOrRef('');
       qc.invalidateQueries({ queryKey: ['commercial-invoices'] });
       setMessage(`Recorded ${inv.invoiceNo}: Total ${formatPhp(inv.totalAmount)}, Balance Due ${formatPhp(inv.balanceDue)} (${inv.paymentStatus}).`);
     },
@@ -125,8 +131,8 @@ export function CommercialDocumentsPage() {
               <option key={a.id} value={a.id}>{a.accountName}</option>
             ))}
           </select>
-          <button type="button" className="rounded bg-[#24364B] px-3 py-1.5 text-xs font-semibold text-white" onClick={() => createSale.mutate()}>
-            Record Sale
+          <button type="button" disabled={createSale.isPending || !itemId} className="rounded bg-[#24364B] px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50" onClick={() => createSale.mutate()}>
+            {createSale.isPending ? 'Recording...' : 'Record Sale'}
           </button>
         </div>
 

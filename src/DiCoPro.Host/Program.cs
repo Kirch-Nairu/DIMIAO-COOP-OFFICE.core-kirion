@@ -20,6 +20,9 @@ using DiCoPro.Modules.PolicyRules;
 using DiCoPro.Modules.Treasury;
 using Npgsql;
 
+// Load local .env file (e.g. C:\DiCoProMPC\.env under Windows Service) without overriding OS env vars
+DotEnvLoader.LoadIfPresent();
+
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Host.UseWindowsService(options =>
@@ -104,9 +107,27 @@ if (verifyIdx >= 0 && verifyIdx + 1 < args.Length)
 {
     var backupFile = args[verifyIdx + 1];
     var backupSvc = app.Services.GetRequiredService<EncryptedBackupService>();
-    var drill = await backupSvc.VerifyBackupRestoreDrillAsync(backupFile, null, CancellationToken.None);
+    var drill = await backupSvc.VerifyCliBackupFileAsync(backupFile, CancellationToken.None);
     Console.WriteLine(drill.Summary);
     Environment.ExitCode = drill.Verified ? 0 : 1;
+    return;
+}
+
+// Developer & Staging CLI entrypoint (`--dev-db-status`, `--dev-seed`, `--dev-stage-cutoff`, `--dev-reset --confirm-dev`)
+if (DevCliCommands.IsDevCliInvocation(args))
+{
+    var pgOpts = app.Services.GetRequiredService<PostgresConnectionOptions>();
+    if (pgOpts.AutoMigrateOnStartup && !string.IsNullOrWhiteSpace(pgOpts.MigrationConnectionString) && !args.Contains("--dev-reset", StringComparer.OrdinalIgnoreCase))
+    {
+        await using var migConn = new NpgsqlConnection(pgOpts.MigrationConnectionString);
+        await migConn.OpenAsync();
+        foreach (var installer in moduleInstallers.OrderBy(m => m.MigrationOrder))
+        {
+            await installer.EnsureSchemaAsync(migConn, pgOpts.AppRoleName, CancellationToken.None);
+        }
+    }
+
+    Environment.ExitCode = await DevCliCommands.ExecuteAsync(args, app.Services, app.Environment, moduleInstallers, pgOpts);
     return;
 }
 
@@ -250,19 +271,19 @@ migrationGroup.MapPost("/lock-opening-balances", async (LockOpeningBalancesReque
 
 var opsBackupGroup = api.MapGroup("/ops/backups");
 
-opsBackupGroup.MapPost("/run", async (RunBackupRequest? req, IActorContext actorContext, EncryptedBackupService backupSvc, IAuditPrivacyService auditSvc, CancellationToken ct) =>
+opsBackupGroup.MapPost("/run", async (IActorContext actorContext, EncryptedBackupService backupSvc, IAuditPrivacyService auditSvc, CancellationToken ct) =>
 {
     actorContext.RequireRole(CooperativeRoles.BranchHead, CooperativeRoles.SystemAdmin);
-    var result = await backupSvc.CreateEncryptedBackupAsync(req?.OutputDirectory, req?.Passphrase, ct);
-    await auditSvc.RecordBackupRunAsync("MANUAL_AES256GCM", result.BackupFilePath, result.Sha256Hash, false, "COMPLETED", $"Size: {result.EncryptedSizeBytes} bytes", ct);
+    var result = await backupSvc.CreateEncryptedBackupAsync(ct);
+    await auditSvc.RecordBackupRunAsync("MANUAL_AES256GCM", result.BackupFileName, result.Sha256Hash, false, "COMPLETED", $"Size: {result.EncryptedSizeBytes} bytes", ct);
     return Results.Created("/api/v1/ops/backups", result);
 });
 
 opsBackupGroup.MapPost("/verify", async (VerifyBackupRequest req, IActorContext actorContext, EncryptedBackupService backupSvc, IAuditPrivacyService auditSvc, CancellationToken ct) =>
 {
     actorContext.RequireRole(CooperativeRoles.BranchHead, CooperativeRoles.SystemAdmin, CooperativeRoles.AuditOversight);
-    var drill = await backupSvc.VerifyBackupRestoreDrillAsync(req.BackupFilePath, req.Passphrase, ct);
-    await auditSvc.RecordBackupRunAsync("RESTORE_DRILL", drill.BackupFilePath, drill.Sha256Hash, drill.Verified, drill.Verified ? "VERIFIED" : "FAILED", drill.Summary, ct);
+    var drill = await backupSvc.VerifyContainedBackupRestoreDrillAsync(req.BackupFileName, ct);
+    await auditSvc.RecordBackupRunAsync("RESTORE_DRILL", drill.BackupFileName, drill.Sha256Hash, drill.Verified, drill.Verified ? "VERIFIED" : "FAILED", drill.Summary, ct);
     return Results.Ok(drill);
 });
 
@@ -272,7 +293,6 @@ app.Run();
 
 public sealed record PilotSignOffRequest(string Notes);
 public sealed record LockOpeningBalancesRequest(string BoardResolutionRef, string? Remarks);
-public sealed record RunBackupRequest(string? OutputDirectory, string? Passphrase);
-public sealed record VerifyBackupRequest(string BackupFilePath, string? Passphrase);
+public sealed record VerifyBackupRequest(string BackupFileName);
 
 public partial class Program;

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { BrowserRouter, NavLink, Route, Routes } from 'react-router-dom';
-import { apiRequest } from '../shared/apiClient';
+import { ApiClientError, apiRequest } from '../shared/apiClient';
 import { PolicyDashboardPage } from '../features/policy/PolicyDashboardPage';
 import { AccountingTreasuryPage } from '../features/accounting/AccountingTreasuryPage';
 import { MembershipPage } from '../features/membership/MembershipPage';
@@ -19,6 +19,13 @@ interface AuthUser {
   username: string;
   fullName: string;
   role: string;
+  mustChangePassword?: boolean;
+}
+
+interface MfaSetupResponse {
+  secretBase32: string;
+  otpAuthUri: string;
+  recoveryCodes: string[];
 }
 
 interface OfficeProfile {
@@ -61,19 +68,34 @@ function AuthGate({ onAuthenticated }: { onAuthenticated: () => void }) {
   const [username, setUsername] = useState('branchhead');
   const [fullName, setFullName] = useState('Branch Head');
   const [password, setPassword] = useState('');
+  const [totpCode, setTotpCode] = useState('');
+  const [mfaChallenge, setMfaChallenge] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const loginMutation = useMutation({
     mutationFn: () =>
       apiRequest<AuthUser>('/api/v1/auth/login', {
         method: 'POST',
-        body: JSON.stringify({ username, password }),
+        body: JSON.stringify({
+          username,
+          password,
+          totpCode: mfaChallenge && totpCode.trim() ? totpCode.trim() : null,
+        }),
       }),
     onSuccess: () => {
       setError(null);
+      setMfaChallenge(false);
+      setTotpCode('');
       onAuthenticated();
     },
-    onError: (err: Error) => setError(err.message),
+    onError: (err: Error) => {
+      if (err instanceof ApiClientError && err.code === 'MFA_REQUIRED') {
+        setMfaChallenge(true);
+        setError('Enter the 6-digit code from your Google Authenticator app.');
+        return;
+      }
+      setError(err.message);
+    },
   });
 
   const bootstrapMutation = useMutation({
@@ -164,6 +186,24 @@ function AuthGate({ onAuthenticated }: { onAuthenticated: () => void }) {
               required
             />
           </div>
+
+          {mfaChallenge ? (
+            <div>
+              <label htmlFor="auth-totp" className="block text-xs font-semibold text-[#20252B]">
+                Google Authenticator 6-Digit Code
+              </label>
+              <input
+                id="auth-totp"
+                inputMode="numeric"
+                maxLength={6}
+                placeholder="123456"
+                className="mt-1 w-full rounded border border-[#C9CFD7] px-3 py-2 font-mono text-sm tracking-widest"
+                value={totpCode}
+                onChange={(e) => setTotpCode(e.target.value)}
+                required
+              />
+            </div>
+          ) : null}
 
           <button
             type="submit"
@@ -291,6 +331,93 @@ function AuditTrailPage() {
   );
 }
 
+function SecurityMfaPage({ onPasswordChanged }: { onPasswordChanged?: () => void }) {
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [setupData, setSetupData] = useState<MfaSetupResponse | null>(null);
+  const [verifyCode, setVerifyCode] = useState('');
+  const [status, setStatus] = useState<string | null>(null);
+
+  const changePwd = useMutation({
+    mutationFn: () =>
+      apiRequest('/api/v1/auth/change-password', {
+        method: 'POST',
+        body: JSON.stringify({ currentPassword, newPassword }),
+      }),
+    onSuccess: () => {
+      setCurrentPassword('');
+      setNewPassword('');
+      setStatus('Password updated successfully.');
+      onPasswordChanged?.();
+    },
+    onError: (e: Error) => setStatus(e.message),
+  });
+
+  const beginMfa = useMutation({
+    mutationFn: () => apiRequest<MfaSetupResponse>('/api/v1/auth/mfa/setup', { method: 'POST' }),
+    onSuccess: (data) => {
+      setSetupData(data);
+      setStatus('Add the Base32 secret or otpauth URI to Google Authenticator, then enter a 6-digit code below to activate.');
+    },
+    onError: (e: Error) => setStatus(e.message),
+  });
+
+  const confirmMfa = useMutation({
+    mutationFn: () =>
+      apiRequest('/api/v1/auth/mfa/verify', {
+        method: 'POST',
+        body: JSON.stringify({ totpCode: verifyCode }),
+      }),
+    onSuccess: () => {
+      setVerifyCode('');
+      setStatus('Offline Google Authenticator TOTP MFA is now ENABLED on your account.');
+    },
+    onError: (e: Error) => setStatus(e.message),
+  });
+
+  return (
+    <div className="space-y-4">
+      <section className="rounded-md border border-[#E2E5E9] bg-white p-5">
+        <h2 className="text-base font-bold text-[#24364B]">Account Security: Password &amp; Offline Google Authenticator (TOTP)</h2>
+        {status ? <div className="mt-3 rounded border border-[#C0D4EA] bg-[#EEF4FA] px-3 py-2 text-xs text-[#244A75]">{status}</div> : null}
+
+        <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <input type="password" aria-label="Current password" placeholder="Current password" className="rounded border border-[#C9CFD7] px-3 py-1.5 text-sm" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} />
+          <input type="password" aria-label="New password" placeholder="New password (min 8 chars)" className="rounded border border-[#C9CFD7] px-3 py-1.5 text-sm" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} />
+          <button type="button" disabled={changePwd.isPending} className="rounded bg-[#24364B] px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50" onClick={() => changePwd.mutate()}>
+            Update Password
+          </button>
+        </div>
+
+        <div className="mt-6 border-t border-[#E2E5E9] pt-4">
+          <button type="button" disabled={beginMfa.isPending} className="rounded border border-[#24364B] px-3 py-1.5 text-xs font-semibold text-[#24364B] disabled:opacity-50" onClick={() => beginMfa.mutate()}>
+            Set Up Google Authenticator (Offline RFC 6238 TOTP)
+          </button>
+
+          {setupData ? (
+            <div className="mt-3 space-y-2 rounded border border-[#E2E5E9] bg-[#F7F7F5] p-3 text-xs">
+              <div><span className="font-semibold">Manual Setup Key (Base32):</span> <code className="font-mono font-bold text-[#24364B]">{setupData.secretBase32}</code></div>
+              <div className="break-all"><span className="font-semibold">Authenticator URI:</span> <code className="font-mono text-[11px]">{setupData.otpAuthUri}</code></div>
+              <div>
+                <span className="font-semibold">One-Time Recovery Codes (Store Offline):</span>
+                <div className="mt-1 grid grid-cols-2 gap-1 font-mono sm:grid-cols-4">
+                  {setupData.recoveryCodes.map((c) => <span key={c} className="rounded bg-white px-2 py-0.5 border border-[#E2E5E9]">{c}</span>)}
+                </div>
+              </div>
+              <div className="mt-2 flex gap-2">
+                <input aria-label="6-digit verification code" maxLength={6} placeholder="6-digit TOTP code" className="rounded border border-[#C9CFD7] bg-white px-2.5 py-1 font-mono text-xs" value={verifyCode} onChange={(e) => setVerifyCode(e.target.value)} />
+                <button type="button" disabled={confirmMfa.isPending} className="rounded bg-[#315E91] px-3 py-1 text-xs font-semibold text-white disabled:opacity-50" onClick={() => confirmMfa.mutate()}>
+                  Verify &amp; Enable MFA
+                </button>
+              </div>
+            </div>
+          ) : null}
+        </div>
+      </section>
+    </div>
+  );
+}
+
 function AuthenticatedWorkspace() {
   const qc = useQueryClient();
   const meQuery = useQuery({
@@ -300,7 +427,11 @@ function AuthenticatedWorkspace() {
 
   const logoutMutation = useMutation({
     mutationFn: () => apiRequest('/api/v1/auth/logout', { method: 'POST' }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['auth-me'] }),
+    onSuccess: () => {
+      // CRITICAL (MAT-15): Wipe all cached PII & financial queries on shared office workstations!
+      qc.clear();
+      qc.invalidateQueries({ queryKey: ['auth-me'] });
+    },
   });
 
   if (meQuery.isLoading) {
@@ -308,7 +439,17 @@ function AuthenticatedWorkspace() {
   }
 
   if (meQuery.isError || !meQuery.data) {
-    return <AuthGate onAuthenticated={() => qc.invalidateQueries({ queryKey: ['auth-me'] })} />;
+    return <AuthGate onAuthenticated={() => { qc.clear(); qc.invalidateQueries({ queryKey: ['auth-me'] }); }} />;
+  }
+
+  if (meQuery.data.mustChangePassword) {
+    return (
+      <div className="min-h-screen bg-[#F7F7F5] p-6">
+        <div className="mx-auto max-w-2xl">
+          <SecurityMfaPage onPasswordChanged={() => qc.invalidateQueries({ queryKey: ['auth-me'] })} />
+        </div>
+      </div>
+    );
   }
 
   return (
@@ -349,6 +490,9 @@ function AuthenticatedWorkspace() {
             <NavLink to="/audit" className="rounded border border-[#E2E5E9] px-3 py-1.5 font-medium">
               Audit Trail
             </NavLink>
+            <NavLink to="/security" className="rounded border border-[#E2E5E9] px-3 py-1.5 font-medium">
+              Security &amp; MFA
+            </NavLink>
             <button
               type="button"
               onClick={() => logoutMutation.mutate()}
@@ -369,6 +513,7 @@ function AuthenticatedWorkspace() {
           <Route path="/commercial" element={<CommercialDocumentsPage />} />
           <Route path="/migration" element={<MigrationAndBackupsPage />} />
           <Route path="/audit" element={<AuditTrailPage />} />
+          <Route path="/security" element={<SecurityMfaPage />} />
           <Route path="*" element={<OnboardingSetupPage />} />
         </Routes>
       </main>

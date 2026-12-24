@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { apiRequest } from '../../shared/apiClient';
+import { apiRequest, getManilaBusinessDate } from '../../shared/apiClient';
 
 interface MemberSummary {
   id: string;
@@ -56,7 +56,7 @@ export function MembershipPage() {
           lastName,
           membershipType: 'REGULAR',
           membershipStatus: 'ACTIVE',
-          dateJoined: new Date().toISOString().slice(0, 10),
+          dateJoined: getManilaBusinessDate(),
           municipality: 'Dimiao',
           province: 'Bohol',
           contactNumber,
@@ -78,9 +78,10 @@ export function MembershipPage() {
 
   const revealPiiMutation = useMutation({
     mutationFn: () =>
-      apiRequest<MemberProfile>(
-        `/api/v1/members/${selectedId}?unmaskPii=true&reason=${encodeURIComponent(piiReason)}`
-      ),
+      apiRequest<MemberProfile>(`/api/v1/members/${selectedId}/reveal-pii`, {
+        method: 'POST',
+        body: JSON.stringify({ reason: piiReason }),
+      }),
     onSuccess: (profile) => {
       setUnmaskedProfile(profile);
       setStatusMessage(`RA 10173 PII access logged for ${profile.memberCode}.`);

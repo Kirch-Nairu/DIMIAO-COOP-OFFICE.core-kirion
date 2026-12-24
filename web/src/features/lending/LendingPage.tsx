@@ -58,6 +58,8 @@ export function LendingPage() {
   const [purpose, setPurpose] = useState('Copra harvest working capital');
   const [cashBankId, setCashBankId] = useState('');
   const [paymentAmount, setPaymentAmount] = useState('1866.66');
+  const [applyIdemKey, setApplyIdemKey] = useState(() => createIdempotencyKey());
+  const [payIdemKey, setPayIdemKey] = useState(() => createIdempotencyKey());
   const [message, setMessage] = useState<string | null>(null);
 
   const membersQuery = useQuery({
@@ -109,18 +111,21 @@ export function LendingPage() {
   });
 
   const applyMutation = useMutation({
-    mutationFn: () =>
-      apiRequest<LoanDto>('/api/v1/loans', {
+    mutationFn: () => {
+      if (!memberId) return Promise.reject(new Error('Select a borrower first.'));
+      return apiRequest<LoanDto>('/api/v1/loans', {
         method: 'POST',
-        idempotencyKey: createIdempotencyKey(),
+        idempotencyKey: applyIdemKey,
         body: JSON.stringify({
           memberId,
           productCode,
           principalAmount: Number(principal),
           purpose,
         }),
-      }),
+      });
+    },
     onSuccess: (l) => {
+      setApplyIdemKey(createIdempotencyKey());
       qc.invalidateQueries({ queryKey: ['loans'] });
       setMessage(`Applied ${l.loanNo}: Net proceeds ${formatPhp(l.netProceedsAmount)} after deductions.`);
     },
@@ -128,7 +133,11 @@ export function LendingPage() {
   });
 
   const approveMutation = useMutation({
-    mutationFn: (id: string) => apiRequest<LoanDto>(`/api/v1/loans/${id}/approve`, { method: 'POST' }),
+    mutationFn: (id: string) =>
+      apiRequest<LoanDto>(`/api/v1/loans/${id}/approve`, {
+        method: 'POST',
+        idempotencyKey: `loan-approve-${id}`,
+      }),
     onSuccess: (l) => {
       qc.invalidateQueries({ queryKey: ['loans'] });
       setMessage(`Approved loan ${l.loanNo}.`);
@@ -137,12 +146,14 @@ export function LendingPage() {
   });
 
   const releaseMutation = useMutation({
-    mutationFn: (id: string) =>
-      apiRequest<LoanDto>(`/api/v1/loans/${id}/release`, {
+    mutationFn: (id: string) => {
+      if (!cashBankId) return Promise.reject(new Error('Select a Treasury Cash/Bank account before releasing.'));
+      return apiRequest<LoanDto>(`/api/v1/loans/${id}/release`, {
         method: 'POST',
-        idempotencyKey: createIdempotencyKey(),
+        idempotencyKey: `loan-release-${id}`,
         body: JSON.stringify({ cashBankAccountId: cashBankId }),
-      }),
+      });
+    },
     onSuccess: (l) => {
       qc.invalidateQueries({ queryKey: ['loans'] });
       setMessage(`Released loan ${l.loanNo}: Cash out ${formatPhp(l.netProceedsAmount)}, savings credited ${formatPhp(l.savingsRetentionAmount)}.`);
@@ -151,13 +162,16 @@ export function LendingPage() {
   });
 
   const payMutation = useMutation({
-    mutationFn: (id: string) =>
-      apiRequest(`/api/v1/loans/${id}/payments`, {
+    mutationFn: (id: string) => {
+      if (!cashBankId) return Promise.reject(new Error('Select a Treasury Cash/Bank account before posting payment.'));
+      return apiRequest(`/api/v1/loans/${id}/payments`, {
         method: 'POST',
-        idempotencyKey: createIdempotencyKey(),
+        idempotencyKey: payIdemKey,
         body: JSON.stringify({ cashBankAccountId: cashBankId, amount: Number(paymentAmount) }),
-      }),
+      });
+    },
     onSuccess: () => {
+      setPayIdemKey(createIdempotencyKey());
       qc.invalidateQueries({ queryKey: ['loans'] });
       setMessage(`Posted payment of ${formatPhp(Number(paymentAmount))}.`);
     },
@@ -189,8 +203,8 @@ export function LendingPage() {
           </select>
           <input aria-label="Principal amount" type="number" step="0.01" className="rounded border border-[#C9CFD7] px-2 py-1.5 text-xs" value={principal} onChange={(e) => setPrincipal(e.target.value)} />
           <input aria-label="Purpose" className="rounded border border-[#C9CFD7] px-2 py-1.5 text-xs" value={purpose} onChange={(e) => setPurpose(e.target.value)} />
-          <button type="button" className="rounded bg-[#24364B] px-3 py-1.5 text-xs font-semibold text-white" onClick={() => applyMutation.mutate()}>
-            Apply Loan
+          <button type="button" disabled={applyMutation.isPending || !memberId} className="rounded bg-[#24364B] px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50" onClick={() => applyMutation.mutate()}>
+            {applyMutation.isPending ? 'Submitting...' : 'Apply Loan'}
           </button>
         </div>
 
@@ -228,17 +242,17 @@ export function LendingPage() {
                   <td className="px-3 py-2">{l.status}</td>
                   <td className="px-3 py-2 space-x-1">
                     {l.status === 'APPLIED' ? (
-                      <button type="button" className="rounded bg-[#24364B] px-2 py-0.5 text-[11px] font-semibold text-white" onClick={() => approveMutation.mutate(l.id)}>
+                      <button type="button" disabled={approveMutation.isPending} className="rounded bg-[#24364B] px-2 py-0.5 text-[11px] font-semibold text-white disabled:opacity-50" onClick={() => approveMutation.mutate(l.id)}>
                         Approve
                       </button>
                     ) : null}
                     {l.status === 'APPROVED' ? (
-                      <button type="button" className="rounded bg-[#315E91] px-2 py-0.5 text-[11px] font-semibold text-white" onClick={() => releaseMutation.mutate(l.id)}>
+                      <button type="button" disabled={releaseMutation.isPending || !cashBankId} className="rounded bg-[#315E91] px-2 py-0.5 text-[11px] font-semibold text-white disabled:opacity-50" onClick={() => releaseMutation.mutate(l.id)}>
                         Release
                       </button>
                     ) : null}
                     {l.status === 'ACTIVE' || l.status === 'PAST_DUE' || l.status === 'RESTRUCTURED' ? (
-                      <button type="button" className="rounded border border-[#24364B] px-2 py-0.5 text-[11px] font-semibold text-[#24364B]" onClick={() => payMutation.mutate(l.id)}>
+                      <button type="button" disabled={payMutation.isPending || !cashBankId} className="rounded border border-[#24364B] px-2 py-0.5 text-[11px] font-semibold text-[#24364B] disabled:opacity-50" onClick={() => payMutation.mutate(l.id)}>
                         Post Payment
                       </button>
                     ) : null}

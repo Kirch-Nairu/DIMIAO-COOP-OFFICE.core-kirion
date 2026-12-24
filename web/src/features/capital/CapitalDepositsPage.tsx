@@ -32,6 +32,7 @@ export function CapitalDepositsPage() {
   const [cashBankId, setCashBankId] = useState('');
   const [amount, setAmount] = useState('500');
   const [orRef, setOrRef] = useState('');
+  const [depositIdemKey, setDepositIdemKey] = useState(() => createIdempotencyKey());
   const [message, setMessage] = useState<string | null>(null);
 
   const membersQuery = useQuery({
@@ -50,10 +51,13 @@ export function CapitalDepositsPage() {
   });
 
   const depositMutation = useMutation({
-    mutationFn: () =>
-      apiRequest('/api/v1/capital/deposits', {
+    mutationFn: () => {
+      if (!memberId || !cashBankId) {
+        return Promise.reject(new Error('Select both a member and a Treasury Cash/Bank account first.'));
+      }
+      return apiRequest('/api/v1/capital/deposits', {
         method: 'POST',
-        idempotencyKey: createIdempotencyKey(),
+        idempotencyKey: depositIdemKey,
         body: JSON.stringify({
           memberId,
           accountType,
@@ -62,8 +66,11 @@ export function CapitalDepositsPage() {
           orRef: orRef || null,
           remarks: 'Counter deposit',
         }),
-      }),
+      });
+    },
     onSuccess: () => {
+      setDepositIdemKey(createIdempotencyKey());
+      setOrRef('');
       qc.invalidateQueries({ queryKey: ['treasury-accounts'] });
       setMessage(`Recorded ${accountType} deposit of ${formatPhp(Number(amount))}.`);
     },
@@ -71,10 +78,10 @@ export function CapitalDepositsPage() {
   });
 
   const approveWithdrawal = useMutation({
-    mutationFn: (id: string) =>
+    mutationFn: ({ id, idemKey }: { id: string; idemKey: string }) =>
       apiRequest(`/api/v1/capital/withdrawals/${id}/approve`, {
         method: 'POST',
-        idempotencyKey: createIdempotencyKey(),
+        idempotencyKey: idemKey,
       }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['capital-withdrawals'] });
@@ -138,10 +145,11 @@ export function CapitalDepositsPage() {
           />
           <button
             type="button"
-            className="rounded bg-[#24364B] px-3 py-1.5 text-xs font-semibold text-white"
+            disabled={depositMutation.isPending || !memberId || !cashBankId}
+            className="rounded bg-[#24364B] px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
             onClick={() => depositMutation.mutate()}
           >
-            Post Deposit
+            {depositMutation.isPending ? 'Posting...' : 'Post Deposit'}
           </button>
         </div>
 
@@ -182,8 +190,9 @@ export function CapitalDepositsPage() {
                     {w.status === 'PENDING_APPROVAL' ? (
                       <button
                         type="button"
-                        className="rounded bg-[#24364B] px-2 py-1 text-[11px] font-semibold text-white"
-                        onClick={() => approveWithdrawal.mutate(w.id)}
+                        disabled={approveWithdrawal.isPending}
+                        className="rounded bg-[#24364B] px-2 py-1 text-[11px] font-semibold text-white disabled:opacity-50"
+                        onClick={() => approveWithdrawal.mutate({ id: w.id, idemKey: `wd-approve-${w.id}` })}
                       >
                         Approve
                       </button>
