@@ -11,5 +11,10 @@
     <ProjectReference Include="..\DiCoPro.Modules.Documents.Contracts\DiCoPro.Modules.Documents.Contracts.csproj" />
     <ProjectReference Include="..\..\PlatformTenancy\DiCoPro.Modules.PlatformTenancy.Contracts\DiCoPro.Modules.PlatformTenancy.Contracts.csproj" />
     <ProjectReference Include="..\..\AuditPrivacy\DiCoPro.Modules.AuditPrivacy.Contracts\DiCoPro.Modules.AuditPrivacy.Contracts.csproj" />
+    <ProjectReference Include="..\..\Membership\DiCoPro.Modules.Membership.Contracts\DiCoPro.Modules.Membership.Contracts.csproj" />
+    <ProjectReference Include="..\..\CapitalDeposits\DiCoPro.Modules.CapitalDeposits.Contracts\DiCoPro.Modules.CapitalDeposits.Contracts.csproj" />
+    <ProjectReference Include="..\..\Lending\DiCoPro.Modules.Lending.Contracts\DiCoPro.Modules.Lending.Contracts.csproj" />
+    <ProjectReference Include="..\..\AccountingGl\DiCoPro.Modules.AccountingGl.Contracts\DiCoPro.Modules.AccountingGl.Contracts.csproj" />
+    <ProjectReference Include="..\..\CommercialPatronage\DiCoPro.Modules.CommercialPatronage.Contracts\DiCoPro.Modules.CommercialPatronage.Contracts.csproj" />
   </ItemGroup>
 </Project>
