@@ -31,6 +31,25 @@ interface LoanDto {
   status: string;
 }
 
+interface PastDueRow {
+  loanId: string;
+  loanNo: string;
+  installmentNo: number;
+  dueDate: string;
+  daysPastDue: number;
+  agingBucket: string;
+  totalOverdueAmount: number;
+}
+
+interface PenaltyReview {
+  id: string;
+  loanId: string;
+  daysPastDue: number;
+  suggestedAmount: number;
+  approvedAmount: number | null;
+  status: string;
+}
+
 export function LendingPage() {
   const qc = useQueryClient();
   const [memberId, setMemberId] = useState('');
@@ -54,6 +73,39 @@ export function LendingPage() {
   const loansQuery = useQuery({
     queryKey: ['loans'],
     queryFn: () => apiRequest<LoanDto[]>('/api/v1/loans'),
+  });
+
+  const pastDueQuery = useQuery({
+    queryKey: ['loans-past-due'],
+    queryFn: () => apiRequest<PastDueRow[]>('/api/v1/loans/servicing/past-due'),
+  });
+
+  const penaltiesQuery = useQuery({
+    queryKey: ['loans-penalties'],
+    queryFn: () => apiRequest<PenaltyReview[]>('/api/v1/loans/servicing/penalties'),
+  });
+
+  const generatePenalties = useMutation({
+    mutationFn: () => apiRequest('/api/v1/loans/servicing/penalties/generate', { method: 'POST', body: JSON.stringify({}) }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['loans-penalties'] });
+      setMessage('Generated suggested penalty review queue (zero silent auto-posting).');
+    },
+    onError: (err: Error) => setMessage(err.message),
+  });
+
+  const decidePenalty = useMutation({
+    mutationFn: ({ id, decision }: { id: string; decision: 'APPROVED' | 'WAIVED' }) =>
+      apiRequest(`/api/v1/loans/servicing/penalties/${id}/decide`, {
+        method: 'POST',
+        body: JSON.stringify({ decision, reason: `Officer ${decision.toLowerCase()} via Penalty Review Queue` }),
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['loans-penalties'] });
+      qc.invalidateQueries({ queryKey: ['loans-past-due'] });
+      setMessage('Penalty review decision recorded.');
+    },
+    onError: (err: Error) => setMessage(err.message),
   });
 
   const applyMutation = useMutation({
@@ -195,6 +247,82 @@ export function LendingPage() {
               ))}
             </tbody>
           </table>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <div className="rounded-md border border-[#E2E5E9] bg-white p-5">
+          <h3 className="text-sm font-bold text-[#24364B]">Derived Past-Due &amp; Delinquency Monitor</h3>
+          <p className="mt-1 text-xs text-[#596375]">Strictly derived from unpaid non-superseded installments with due date before business date.</p>
+          <div className="mt-3 overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-[#E2E5E9] bg-[#F7F7F5] text-[#596375]">
+                <tr>
+                  <th className="px-2 py-1.5">Loan</th>
+                  <th className="px-2 py-1.5">Inst #</th>
+                  <th className="px-2 py-1.5">Due Date</th>
+                  <th className="px-2 py-1.5">Aging</th>
+                  <th className="px-2 py-1.5 text-right">Overdue</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E2E5E9]">
+                {(pastDueQuery.data ?? []).map((p) => (
+                  <tr key={`${p.loanId}-${p.installmentNo}`}>
+                    <td className="px-2 py-1.5 font-mono font-semibold">{p.loanNo}</td>
+                    <td className="px-2 py-1.5">#{p.installmentNo}</td>
+                    <td className="px-2 py-1.5 font-mono">{p.dueDate}</td>
+                    <td className="px-2 py-1.5 font-semibold text-[#B54747]">{p.daysPastDue}d ({p.agingBucket})</td>
+                    <td className="px-2 py-1.5 text-right font-mono">{formatPhp(p.totalOverdueAmount)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div className="rounded-md border border-[#E2E5E9] bg-white p-5">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-[#24364B]">Manual Penalty Review Queue</h3>
+              <p className="text-xs text-[#596375]">Suggested penalties require explicit officer approval or dual-controlled waiver.</p>
+            </div>
+            <button type="button" className="rounded bg-[#24364B] px-2.5 py-1 text-xs font-semibold text-white" onClick={() => generatePenalties.mutate()}>
+              Generate Queue
+            </button>
+          </div>
+          <div className="mt-3 overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-[#E2E5E9] bg-[#F7F7F5] text-[#596375]">
+                <tr>
+                  <th className="px-2 py-1.5">DPD</th>
+                  <th className="px-2 py-1.5 text-right">Suggested</th>
+                  <th className="px-2 py-1.5">Status</th>
+                  <th className="px-2 py-1.5">Decision</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E2E5E9]">
+                {(penaltiesQuery.data ?? []).map((r) => (
+                  <tr key={r.id}>
+                    <td className="px-2 py-1.5">{r.daysPastDue}d</td>
+                    <td className="px-2 py-1.5 text-right font-mono">{formatPhp(r.suggestedAmount)}</td>
+                    <td className="px-2 py-1.5">{r.status}</td>
+                    <td className="px-2 py-1.5 space-x-1">
+                      {r.status === 'SUGGESTED' ? (
+                        <>
+                          <button type="button" className="rounded bg-[#24364B] px-2 py-0.5 text-[11px] text-white" onClick={() => decidePenalty.mutate({ id: r.id, decision: 'APPROVED' })}>
+                            Approve
+                          </button>
+                          <button type="button" className="rounded border border-[#B7791F] px-2 py-0.5 text-[11px] text-[#B7791F]" onClick={() => decidePenalty.mutate({ id: r.id, decision: 'WAIVED' })}>
+                            Waive
+                          </button>
+                        </>
+                      ) : '—'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>
     </div>

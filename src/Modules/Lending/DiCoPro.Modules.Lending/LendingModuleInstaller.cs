@@ -22,6 +22,8 @@ public sealed class LendingModuleInstaller : IModuleInstaller
         services.AddScoped<LendingService>();
         services.AddScoped<ILendingService>(sp => sp.GetRequiredService<LendingService>());
         services.AddScoped<ISubledgerParityProvider>(sp => sp.GetRequiredService<LendingService>());
+        services.AddScoped<LoanServicingService>();
+        services.AddScoped<ILendingServicingService>(sp => sp.GetRequiredService<LoanServicingService>());
     }
 
     public void MapEndpoints(IEndpointRouteBuilder endpoints)
@@ -55,6 +57,26 @@ public sealed class LendingModuleInstaller : IModuleInstaller
         group.MapPost("/{id:guid}/payments", async (Guid id, RecordLoanPaymentRequest req, LendingService svc, IBusinessClock clock, CancellationToken ct) =>
             Results.Created($"/api/v1/loans/{id}/payments", await svc.RecordLoanPaymentAsync(
                 id, req.CashBankAccountId, req.BusinessDate ?? clock.BusinessDate, req.Amount, req.OrRef, ct)));
+
+        group.MapGet("/servicing/past-due", async (DateOnly? asOfDate, LoanServicingService svc, IBusinessClock clock, CancellationToken ct) =>
+            Results.Ok(await svc.GetPastDueMonitorAsync(asOfDate ?? clock.BusinessDate, ct)));
+
+        group.MapGet("/servicing/penalties", async (string? status, LoanServicingService svc, CancellationToken ct) =>
+            Results.Ok(await svc.ListPenaltyReviewsAsync(status, ct)));
+
+        group.MapPost("/servicing/penalties/generate", async (GeneratePenaltiesRequest? req, LoanServicingService svc, IBusinessClock clock, CancellationToken ct) =>
+            Results.Created("/api/v1/loans/servicing/penalties", await svc.GeneratePenaltySuggestionsAsync(req?.AsOfDate ?? clock.BusinessDate, ct)));
+
+        group.MapPost("/servicing/penalties/{reviewId:guid}/decide", async (Guid reviewId, DecidePenaltyRequest req, LoanServicingService svc, CancellationToken ct) =>
+            Results.Ok(await svc.DecidePenaltyReviewAsync(reviewId, req.Decision, req.ApprovedAmount, req.Reason, ct)));
+
+        group.MapGet("/{id:guid}/restructures", async (Guid id, LoanServicingService svc, CancellationToken ct) =>
+            Results.Ok(await svc.ListLoanRestructuresAsync(id, ct)));
+
+        group.MapPost("/{id:guid}/restructure", async (Guid id, RestructureRequest req, LoanServicingService svc, IBusinessClock clock, CancellationToken ct) =>
+            Results.Created($"/api/v1/loans/{id}/restructures", await svc.RestructureLoanAsync(new RestructureLoanCommand(
+                id, req.RestructureDate ?? clock.BusinessDate, req.NewTermMonths, req.NewMonthlyInterestRate,
+                req.InterestMethod, req.BoardResolutionRef, req.Reason), ct)));
     }
 
     public async Task EnsureSchemaAsync(NpgsqlConnection migrationConnection, string appRoleName, CancellationToken cancellationToken)
@@ -157,12 +179,48 @@ public sealed class LendingModuleInstaller : IModuleInstaller
                 principal_paid NUMERIC(14,2) NOT NULL DEFAULT 0
             );
 
+            CREATE TABLE IF NOT EXISTS lending.loan_penalty_reviews (
+                id UUID PRIMARY KEY,
+                loan_id UUID NOT NULL REFERENCES lending.loans(id),
+                installment_id UUID NOT NULL REFERENCES lending.loan_installments(id),
+                as_of_date DATE NOT NULL,
+                days_past_due INT NOT NULL CHECK (days_past_due > 0),
+                suggested_amount NUMERIC(14,2) NOT NULL CHECK (suggested_amount >= 0),
+                approved_amount NUMERIC(14,2) NULL CHECK (approved_amount IS NULL OR approved_amount >= 0),
+                status TEXT NOT NULL CHECK (status IN ('SUGGESTED', 'APPROVED', 'WAIVED', 'REJECTED')),
+                reason TEXT NULL,
+                prepared_by_user_id UUID NOT NULL,
+                approved_by_user_id UUID NULL,
+                created_at_utc TIMESTAMPTZ NOT NULL,
+                decided_at_utc TIMESTAMPTZ NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS lending.loan_restructures (
+                id UUID PRIMARY KEY,
+                loan_id UUID NOT NULL REFERENCES lending.loans(id),
+                restructure_no INT NOT NULL CHECK (restructure_no >= 1),
+                restructure_date DATE NOT NULL,
+                balance_before NUMERIC(14,2) NOT NULL CHECK (balance_before > 0),
+                new_principal_balance NUMERIC(14,2) NOT NULL CHECK (new_principal_balance > 0),
+                new_term_months INT NOT NULL CHECK (new_term_months >= 1),
+                new_monthly_interest_rate NUMERIC(8,5) NOT NULL CHECK (new_monthly_interest_rate >= 0),
+                interest_method TEXT NOT NULL CHECK (interest_method IN ('FLAT_ADD_ON', 'DIMINISHING_BALANCE')),
+                board_resolution_ref TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                supersedes_schedule_version_id UUID NOT NULL REFERENCES lending.loan_schedule_versions(id),
+                new_schedule_version_id UUID NOT NULL REFERENCES lending.loan_schedule_versions(id),
+                prepared_by_user_id UUID NOT NULL,
+                approved_by_user_id UUID NOT NULL,
+                created_at_utc TIMESTAMPTZ NOT NULL,
+                UNIQUE (loan_id, restructure_no)
+            );
+
             GRANT USAGE ON SCHEMA lending TO "{appRoleName}";
             GRANT USAGE, SELECT ON SEQUENCE lending.loan_no_seq, lending.loan_pay_seq TO "{appRoleName}";
-            GRANT SELECT, INSERT, UPDATE ON lending.loans, lending.loan_schedule_versions, lending.loan_installments TO "{appRoleName}";
-            GRANT SELECT, INSERT ON lending.loan_payments, lending.loan_payment_allocations TO "{appRoleName}";
-            REVOKE UPDATE, DELETE, TRUNCATE ON lending.loan_payments, lending.loan_payment_allocations FROM "{appRoleName}";
-            REVOKE DELETE, TRUNCATE ON lending.loans, lending.loan_schedule_versions, lending.loan_installments FROM "{appRoleName}";
+            GRANT SELECT, INSERT, UPDATE ON lending.loans, lending.loan_schedule_versions, lending.loan_installments, lending.loan_penalty_reviews TO "{appRoleName}";
+            GRANT SELECT, INSERT ON lending.loan_payments, lending.loan_payment_allocations, lending.loan_restructures TO "{appRoleName}";
+            REVOKE UPDATE, DELETE, TRUNCATE ON lending.loan_payments, lending.loan_payment_allocations, lending.loan_restructures FROM "{appRoleName}";
+            REVOKE DELETE, TRUNCATE ON lending.loans, lending.loan_schedule_versions, lending.loan_installments, lending.loan_penalty_reviews FROM "{appRoleName}";
             """;
 
         await using var cmd = migrationConnection.CreateCommand();
@@ -172,4 +230,7 @@ public sealed class LendingModuleInstaller : IModuleInstaller
 
     public sealed record ReleaseLoanRequest(Guid CashBankAccountId, DateOnly? ReleaseDate, string? CvRef);
     public sealed record RecordLoanPaymentRequest(Guid CashBankAccountId, DateOnly? BusinessDate, decimal Amount, string? OrRef);
+    public sealed record GeneratePenaltiesRequest(DateOnly? AsOfDate);
+    public sealed record DecidePenaltyRequest(string Decision, decimal? ApprovedAmount, string Reason);
+    public sealed record RestructureRequest(DateOnly? RestructureDate, int? NewTermMonths, decimal? NewMonthlyInterestRate, string? InterestMethod, string BoardResolutionRef, string Reason);
 }
