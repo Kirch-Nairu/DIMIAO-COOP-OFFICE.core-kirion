@@ -669,7 +669,7 @@ public sealed class SecurityFinancialHardeningRegressionTests(DisposablePostgres
             Assert.Equal(HttpStatusCode.UnprocessableEntity, traversalResp.StatusCode);
 
             // 6g. Offline Google Authenticator RFC 6238 TOTP MFA full flow (setup -> verify -> login challenge -> replay block -> recovery code)
-            var mfaSetupResp = await bhClient.PostAsync("/api/v1/auth/mfa/setup", null);
+            var mfaSetupResp = await bhClient.PostAsJsonAsync("/api/v1/auth/mfa/setup", new { currentPassword = "StrongPassword123!" });
             Assert.Equal(HttpStatusCode.OK, mfaSetupResp.StatusCode);
             var mfaSetup = await mfaSetupResp.Content.ReadFromJsonAsync<MfaSetupResult>();
             Assert.NotNull(mfaSetup);
@@ -769,6 +769,16 @@ public sealed class SecurityFinancialHardeningRegressionTests(DisposablePostgres
             var statusCode = await DevCliCommands.ExecuteAsync(["--dev-db-status"], devFactory.Services, devEnv, installers, pgOptions);
             Assert.Equal(0, statusCode);
 
+            // --dev-reset MUST refuse non-loopback PostgreSQL host even in Development (exit 2)
+            var remotePgOptions = new PostgresConnectionOptions
+            {
+                MigrationConnectionString = "Host=192.168.10.50;Port=5432;Database=dicopro_prod;Username=migrator;Password=test",
+                AppConnectionString = devCliDb.AppConnectionString,
+                AppRoleName = devCliDb.AppRoleName
+            };
+            var remoteResetBlocked = await DevCliCommands.ExecuteAsync(["--dev-reset", "--confirm-dev"], devFactory.Services, devEnv, installers, remotePgOptions);
+            Assert.Equal(2, remoteResetBlocked);
+
             // Verify seeded database has 12 members, LIVE_OPERATIONS, and balanced Trial Balance!
             await using var conn = new NpgsqlConnection(devCliDb.AppConnectionString);
             await conn.OpenAsync();
@@ -780,6 +790,261 @@ public sealed class SecurityFinancialHardeningRegressionTests(DisposablePostgres
             stateCmd.CommandText = "SELECT onboarding_state FROM platform.office_profiles LIMIT 1;";
             Assert.Equal(OnboardingStates.LiveOperations, (string)(await stateCmd.ExecuteScalarAsync())!);
         }
+    }
+
+    // 7. MFA Setup Password Guard & Already-Enabled 409 Conflict (never clears totp_enabled)
+    [Fact]
+    public async Task MfaSetupGuard_RejectsWrongPassword_RejectsAlreadyEnabledWithoutClearingFlag_AndTracksMfaStatus()
+    {
+        var db = await pg.CreateIsolatedDatabaseAsync("mfaguard");
+        await using var factory = TestHostFactory.Create(db);
+        using var bhClient = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
+
+        await bhClient.PostAsJsonAsync("/api/v1/auth/bootstrap-admin", new
+        {
+            username = "bh_mfaguard",
+            fullName = "Branch Head MFA Guard",
+            password = "StrongPassword123!",
+            role = CooperativeRoles.BranchHead
+        });
+        await bhClient.PostAsJsonAsync("/api/v1/auth/login", new { username = "bh_mfaguard", password = "StrongPassword123!" });
+
+        // Wrong password on /mfa/setup returns 401
+        var badPwdSetup = await bhClient.PostAsJsonAsync("/api/v1/auth/mfa/setup", new { currentPassword = "WrongPassword!" });
+        Assert.Equal(HttpStatusCode.Unauthorized, badPwdSetup.StatusCode);
+
+        // Correct password initiates enrollment -> verify enables MFA
+        var setupResp = await bhClient.PostAsJsonAsync("/api/v1/auth/mfa/setup", new { currentPassword = "StrongPassword123!" });
+        Assert.Equal(HttpStatusCode.OK, setupResp.StatusCode);
+        var setup = await setupResp.Content.ReadFromJsonAsync<MfaSetupResult>();
+        var code = TotpAuthenticator.ComputeCode(setup!.SecretBase32, DateTimeOffset.UtcNow);
+        Assert.Equal(HttpStatusCode.NoContent, (await bhClient.PostAsJsonAsync("/api/v1/auth/mfa/verify", new { totpCode = code })).StatusCode);
+
+        // GET /auth/me reflects mfaEnabled == true
+        var meJson = await bhClient.GetFromJsonAsync<JsonElement>("/api/v1/auth/me");
+        Assert.True(meJson.GetProperty("mfaEnabled").GetBoolean());
+
+        // Calling /mfa/setup again while MFA is active MUST return 409 MFA_ALREADY_ENABLED and keep totp_enabled == TRUE
+        var reEnrollResp = await bhClient.PostAsJsonAsync("/api/v1/auth/mfa/setup", new { currentPassword = "StrongPassword123!" });
+        Assert.Equal(HttpStatusCode.Conflict, reEnrollResp.StatusCode);
+        Assert.Contains("MFA_ALREADY_ENABLED", await reEnrollResp.Content.ReadAsStringAsync());
+
+        await using var conn = new NpgsqlConnection(db.AppConnectionString);
+        await conn.OpenAsync();
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT totp_enabled FROM platform.staff_users WHERE username = 'bh_mfaguard';";
+        Assert.True((bool)(await cmd.ExecuteScalarAsync())!);
+    }
+
+    // 8. TOTP Login Brute-Force Lockout (5 failed authenticator attempts lock account for 15 minutes)
+    [Fact]
+    public async Task TotpLoginBruteForce_LocksAccountAfterFiveFailedAuthenticatorAttempts()
+    {
+        var db = await pg.CreateIsolatedDatabaseAsync("mfalock");
+        await using var factory = TestHostFactory.Create(db);
+        using var bhClient = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
+
+        await bhClient.PostAsJsonAsync("/api/v1/auth/bootstrap-admin", new
+        {
+            username = "bh_mfalock",
+            fullName = "Branch Head Lockout",
+            password = "StrongPassword123!",
+            role = CooperativeRoles.BranchHead
+        });
+        await bhClient.PostAsJsonAsync("/api/v1/auth/login", new { username = "bh_mfalock", password = "StrongPassword123!" });
+
+        var setup = await (await bhClient.PostAsJsonAsync("/api/v1/auth/mfa/setup", new { currentPassword = "StrongPassword123!" }))
+            .Content.ReadFromJsonAsync<MfaSetupResult>();
+        var enrollCode = TotpAuthenticator.ComputeCode(setup!.SecretBase32, DateTimeOffset.UtcNow);
+        Assert.Equal(HttpStatusCode.NoContent, (await bhClient.PostAsJsonAsync("/api/v1/auth/mfa/verify", new { totpCode = enrollCode })).StatusCode);
+
+        using var attackerClient = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
+        var badCode = enrollCode == "000000" ? "999999" : "000000";
+        for (var i = 0; i < 5; i++)
+        {
+            var resp = await attackerClient.PostAsJsonAsync("/api/v1/auth/login", new
+            {
+                username = "bh_mfalock",
+                password = "StrongPassword123!",
+                totpCode = badCode
+            });
+            Assert.Equal(HttpStatusCode.Unauthorized, resp.StatusCode);
+        }
+
+        // Verify PostgreSQL persisted failed_login_count == 5 AND locked_until_utc IS NOT NULL
+        await using var conn = new NpgsqlConnection(db.AppConnectionString);
+        await conn.OpenAsync();
+        await using var checkCmd = conn.CreateCommand();
+        checkCmd.CommandText = "SELECT failed_login_count, locked_until_utc FROM platform.staff_users WHERE username = 'bh_mfalock';";
+        await using (var reader = await checkCmd.ExecuteReaderAsync())
+        {
+            Assert.True(await reader.ReadAsync());
+            Assert.Equal(5, reader.GetInt32(0));
+            Assert.False(reader.IsDBNull(1));
+        }
+
+        // Even a valid recovery code is rejected while account is locked!
+        var lockedResp = await attackerClient.PostAsJsonAsync("/api/v1/auth/login", new
+        {
+            username = "bh_mfalock",
+            password = "StrongPassword123!",
+            recoveryCode = setup.RecoveryCodes[0]
+        });
+        Assert.Equal(HttpStatusCode.Unauthorized, lockedResp.StatusCode);
+    }
+
+    // 9. Disable MFA via Single-Use Recovery Code (and reject already-consumed recovery code)
+    [Fact]
+    public async Task DisableTotpMfa_SucceedsWithSingleUseRecoveryCode_AndRejectsReusingSpentCode()
+    {
+        var db = await pg.CreateIsolatedDatabaseAsync("mfadis");
+        await using var factory = TestHostFactory.Create(db);
+        using var bhClient = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
+
+        await bhClient.PostAsJsonAsync("/api/v1/auth/bootstrap-admin", new
+        {
+            username = "bh_mfadis",
+            fullName = "Branch Head Disable",
+            password = "StrongPassword123!",
+            role = CooperativeRoles.BranchHead
+        });
+        await bhClient.PostAsJsonAsync("/api/v1/auth/login", new { username = "bh_mfadis", password = "StrongPassword123!" });
+
+        var setup = await (await bhClient.PostAsJsonAsync("/api/v1/auth/mfa/setup", new { currentPassword = "StrongPassword123!" }))
+            .Content.ReadFromJsonAsync<MfaSetupResult>();
+        var enrollCode = TotpAuthenticator.ComputeCode(setup!.SecretBase32, DateTimeOffset.UtcNow);
+        Assert.Equal(HttpStatusCode.NoContent, (await bhClient.PostAsJsonAsync("/api/v1/auth/mfa/verify", new { totpCode = enrollCode })).StatusCode);
+
+        // Consume RecoveryCodes[0] via login
+        using var recoveryClient = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
+        Assert.Equal(HttpStatusCode.OK, (await recoveryClient.PostAsJsonAsync("/api/v1/auth/login", new
+        {
+            username = "bh_mfadis",
+            password = "StrongPassword123!",
+            recoveryCode = setup.RecoveryCodes[0]
+        })).StatusCode);
+
+        // Attempting to disable MFA with the already-spent RecoveryCodes[0] MUST fail (422)
+        var spentDisable = await recoveryClient.PostAsJsonAsync("/api/v1/auth/mfa/disable", new
+        {
+            currentPassword = "StrongPassword123!",
+            recoveryCode = setup.RecoveryCodes[0]
+        });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, spentDisable.StatusCode);
+
+        // Disabling MFA with unused RecoveryCodes[1] succeeds (204) and flips mfaEnabled == false!
+        var validDisable = await recoveryClient.PostAsJsonAsync("/api/v1/auth/mfa/disable", new
+        {
+            currentPassword = "StrongPassword123!",
+            recoveryCode = setup.RecoveryCodes[1]
+        });
+        Assert.Equal(HttpStatusCode.NoContent, validDisable.StatusCode);
+
+        var meAfter = await recoveryClient.GetFromJsonAsync<JsonElement>("/api/v1/auth/me");
+        Assert.False(meAfter.GetProperty("mfaEnabled").GetBoolean());
+    }
+
+    // 10. Concurrent ReleaseLoanAsync + RecordDepositAsync on Same Member + Cash Account (Zero AB-BA Deadlock 40P01 & 0.00 Parity)
+    [Fact]
+    public async Task ConcurrentLoanReleaseAndCapitalDeposit_SameMemberAndCashAccount_ZeroDeadlocksAndExactGlParity()
+    {
+        var db = await pg.CreateIsolatedDatabaseAsync("deadlock");
+        await using var factory = TestHostFactory.Create(db);
+        using var bhClient = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
+        using var loClient = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
+
+        await bhClient.PostAsJsonAsync("/api/v1/auth/bootstrap-admin", new
+        {
+            username = "bh_deadlock",
+            fullName = "Branch Head Concurrency",
+            password = "StrongPassword123!",
+            role = CooperativeRoles.BranchHead
+        });
+        await bhClient.PostAsJsonAsync("/api/v1/auth/login", new { username = "bh_deadlock", password = "StrongPassword123!" });
+        await TestHostFactory.CreateAndActivateStaffAsync(bhClient, loClient, "lo_deadlock", "Loan Officer", "LoanOfficerPassword123!", CooperativeRoles.LoanOfficer);
+
+        var accounts = await TestHostFactory.CompleteOnboardingToLiveAsync(bhClient);
+        var cashOnHand = accounts.Single(a => a.AccountCode == "CASH_ON_HAND");
+
+        // Fund vault with ₱200,000 so all 4 releases succeed comfortably
+        Assert.Equal(HttpStatusCode.Created, (await bhClient.PostJsonIdempotentAsync("/api/v1/treasury/receipts", new
+        {
+            cashBankAccountId = cashOnHand.Id,
+            businessDate = "2026-07-01",
+            amount = 200_000.00m,
+            creditSystemRole = SystemAccountRoles.ReservesUndividedSurplus,
+            counterpartyName = "Concurrency Seed Vault",
+            description = "Seed cash"
+        })).StatusCode);
+
+        var member = await (await bhClient.PostAsJsonAsync("/api/v1/members", new
+        {
+            memberCode = "DCP-9101",
+            firstName = "Danilo",
+            lastName = "Serrano",
+            membershipType = MembershipTypes.Regular,
+            membershipStatus = MembershipStatuses.Active,
+            dateJoined = "2024-01-15"
+        })).Content.ReadFromJsonAsync<MemberSummaryDto>();
+
+        // Pre-approve 4 DIMINISHING_LOAN applications (each locks BOTH CBU + SAVINGS + Cash on Hand during release!)
+        var approvedLoanIds = new List<Guid>();
+        for (var i = 1; i <= 4; i++)
+        {
+            var applied = await (await loClient.PostJsonIdempotentAsync("/api/v1/loans", new
+            {
+                memberId = member!.Id,
+                productCode = "DIMINISHING_LOAN",
+                principalAmount = 10_000.00m,
+                purpose = $"Concurrent release test #{i}",
+                applicationDate = "2026-07-01"
+            })).Content.ReadFromJsonAsync<LoanDto>();
+            Assert.Equal(HttpStatusCode.OK, (await bhClient.PostIdempotentAsync($"/api/v1/loans/{applied!.Id}/approve")).StatusCode);
+            approvedLoanIds.Add(applied.Id);
+        }
+
+        // Fire 4 concurrent loan releases + 4 concurrent member capital deposits (2 CBU + 2 SAVINGS) on the EXACT SAME member & cash account!
+        var concurrentTasks = new List<Task<HttpResponseMessage>>();
+        for (var i = 0; i < approvedLoanIds.Count; i++)
+        {
+            var loanId = approvedLoanIds[i];
+            var cvRef = $"CV-CONC-REL-{i + 1}";
+            concurrentTasks.Add(bhClient.PostJsonIdempotentAsync($"/api/v1/loans/{loanId}/release", new
+            {
+                cashBankAccountId = cashOnHand.Id,
+                releaseDate = "2026-07-02",
+                cvRef
+            }));
+
+            var acctType = i % 2 == 0 ? CapitalAccountTypes.Cbu : CapitalAccountTypes.Savings;
+            var orRef = $"OR-CONC-DEP-{i + 1}";
+            concurrentTasks.Add(bhClient.PostJsonIdempotentAsync("/api/v1/capital/deposits", new
+            {
+                memberId = member!.Id,
+                accountType = acctType,
+                cashBankAccountId = cashOnHand.Id,
+                businessDate = "2026-07-02",
+                amount = 1_000.00m,
+                orRef
+            }));
+        }
+
+        var results = await Task.WhenAll(concurrentTasks);
+        Assert.All(results, r => Assert.True(
+            r.StatusCode is HttpStatusCode.OK or HttpStatusCode.Created,
+            $"Concurrent release/deposit failed with {(int)r.StatusCode}: {r.Content.ReadAsStringAsync().GetAwaiter().GetResult()}"));
+
+        // Verify exact balances: CBU = 4*100 (1% retention) + 2*1000 = 2,400; Savings = 4*50 (0.5% retention) + 2*1000 = 2,200; Parity Variance == 0.00!
+        var capAccts = await bhClient.GetFromJsonAsync<List<CapitalAccountDto>>($"/api/v1/capital/members/{member!.Id}/accounts");
+        Assert.NotNull(capAccts);
+        Assert.Equal(2_400.00m, capAccts.Single(a => a.AccountType == CapitalAccountTypes.Cbu).CurrentBalance);
+        Assert.Equal(2_200.00m, capAccts.Single(a => a.AccountType == CapitalAccountTypes.Savings).CurrentBalance);
+
+        var parity = await bhClient.GetFromJsonAsync<FullParityReportDto>("/api/v1/accounting/parity");
+        Assert.NotNull(parity);
+        Assert.True(parity!.TrialBalanceBalanced);
+        Assert.Equal(0.00m, parity.TrialBalanceDifference);
+        Assert.True(parity.AllSubledgersReconciled);
     }
 
     private static string BuildPilotMembersCsv(int count)

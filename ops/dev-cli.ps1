@@ -5,7 +5,7 @@ Developer & staging CLI helper for DiCoPro MPC local PostgreSQL database inspect
 .\ops\dev-cli.ps1 status
 .\ops\dev-cli.ps1 seed-live -Members 50
 .\ops\dev-cli.ps1 stage-cutoff -Members 30
-.\ops\dev-cli.ps1 reset
+.\ops\dev-cli.ps1 reset -ConfirmReset
 .\ops\dev-cli.ps1 verify-backup -BackupFile "C:\ProgramData\DiCoProMPC\backups\dicopro-latest.dcbackup"
 #>
 param(
@@ -14,14 +14,42 @@ param(
     [string]$Command,
 
     [int]$Members = 25,
-    [string]$BackupFile = ""
+    [string]$BackupFile = "",
+    [switch]$ConfirmReset
 )
 
 $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $hostProj = Join-Path $repoRoot "src\DiCoPro.Host\DiCoPro.Host.csproj"
 
-$env:ASPNETCORE_ENVIRONMENT = "Development"
+# Never overwrite an already-configured non-Development environment (OS env or local .env)
+$configuredEnv = $env:ASPNETCORE_ENVIRONMENT
+if ([string]::IsNullOrWhiteSpace($configuredEnv)) {
+    $dotEnvCandidates = @(
+        (Join-Path $repoRoot ".env"),
+        (Join-Path $repoRoot "src\DiCoPro.Host\.env")
+    )
+    foreach ($candidate in $dotEnvCandidates) {
+        if (Test-Path $candidate) {
+            foreach ($line in Get-Content $candidate) {
+                if ($line -match '^\s*(?:export\s+)?ASPNETCORE_ENVIRONMENT\s*=\s*["'']?([^"''#\r\n]+)') {
+                    $configuredEnv = $Matches[1].Trim()
+                    break
+                }
+            }
+        }
+        if (-not [string]::IsNullOrWhiteSpace($configuredEnv)) { break }
+    }
+}
+
+$isMutatingDevCommand = $Command -in @("seed", "seed-live", "stage-cutoff", "reset")
+if (-not [string]::IsNullOrWhiteSpace($configuredEnv) -and $configuredEnv -ine "Development") {
+    if ($isMutatingDevCommand) {
+        throw "BLOCKED: ASPNETCORE_ENVIRONMENT is set to '$configuredEnv'. Refusing to run mutating dev CLI command '$Command' outside Development."
+    }
+} elseif ([string]::IsNullOrWhiteSpace($configuredEnv) -and $isMutatingDevCommand) {
+    $env:ASPNETCORE_ENVIRONMENT = "Development"
+}
 
 switch ($Command) {
     "status" {
@@ -37,6 +65,9 @@ switch ($Command) {
         dotnet run --project $hostProj -- --dev-stage-cutoff --members $Members
     }
     "reset" {
+        if (-not $ConfirmReset) {
+            throw "BLOCKED: Destructive local schema reset requires explicit -ConfirmReset switch (e.g., .\ops\dev-cli.ps1 reset -ConfirmReset)."
+        }
         dotnet run --project $hostProj -- --dev-reset --confirm-dev
     }
     "verify-backup" {

@@ -221,12 +221,28 @@ public sealed class PlatformTenancyService(
 
                 if (!mfaOk)
                 {
+                    var nextFailed = failedCount + 1;
+                    DateTimeOffset? nextLock = nextFailed >= MaxFailedAttempts ? now.Add(LockoutDuration) : null;
+                    await using (var failCmd = unitOfWork.Connection.CreateCommand())
+                    {
+                        failCmd.Transaction = unitOfWork.CurrentTransaction;
+                        failCmd.CommandText = """
+                            UPDATE platform.staff_users
+                            SET failed_login_count = @fc, locked_until_utc = @lu
+                            WHERE id = @id;
+                            """;
+                        failCmd.Parameters.AddWithValue("fc", nextFailed);
+                        failCmd.Parameters.AddWithValue("lu", (object?)nextLock ?? DBNull.Value);
+                        failCmd.Parameters.AddWithValue("id", userId);
+                        await failCmd.ExecuteNonQueryAsync(cancellationToken);
+                    }
+
                     await auditService.WriteAuditEventAsync(new WriteAuditEventCommand(
                         "PlatformTenancy",
                         "MfaVerificationFailed",
                         "StaffUser",
                         userId.ToString(),
-                        $"Invalid or replayed TOTP/recovery code supplied for '{dbUsername}'."), cancellationToken);
+                        $"Invalid or replayed TOTP/recovery code attempt #{nextFailed} for '{dbUsername}'." + (nextLock.HasValue ? " Account locked." : string.Empty)), cancellationToken);
                     await unitOfWork.CommitAsync(cancellationToken);
                     throw new UnauthorizedAccessException("Invalid or expired authenticator code.");
                 }
@@ -270,7 +286,7 @@ public sealed class PlatformTenancyService(
                 await sessCmd.ExecuteNonQueryAsync(cancellationToken);
             }
 
-            var actor = new AuthenticatedActor(userId, dbUsername, fullName, role, sessionId, mustChangePassword);
+            var actor = new AuthenticatedActor(userId, dbUsername, fullName, role, sessionId, mustChangePassword, totpEnabled);
             actorContext.SetActor(actor);
 
             await auditService.WriteAuditEventAsync(new WriteAuditEventCommand(
@@ -290,12 +306,46 @@ public sealed class PlatformTenancyService(
         }
     }
 
-    public async Task<MfaSetupResult> BeginTotpEnrollmentAsync(CancellationToken cancellationToken)
+    public async Task<MfaSetupResult> BeginTotpEnrollmentAsync(string currentPassword, CancellationToken cancellationToken)
     {
         var actor = actorContext.RequireAuthenticated();
+        if (string.IsNullOrWhiteSpace(currentPassword))
+        {
+            throw new UnauthorizedAccessException("Current password is required to configure TOTP MFA.");
+        }
+
         await unitOfWork.BeginTransactionAsync(cancellationToken);
         try
         {
+            string passwordHash;
+            bool alreadyEnabled;
+            await using (var selCmd = unitOfWork.Connection.CreateCommand())
+            {
+                selCmd.Transaction = unitOfWork.CurrentTransaction;
+                selCmd.CommandText = "SELECT password_hash, totp_enabled FROM platform.staff_users WHERE id = @id FOR UPDATE;";
+                selCmd.Parameters.AddWithValue("id", actor.UserId);
+                await using var r = await selCmd.ExecuteReaderAsync(cancellationToken);
+                if (!await r.ReadAsync(cancellationToken))
+                {
+                    throw new NotFoundDomainException("Staff user not found.");
+                }
+
+                passwordHash = r.GetString(0);
+                alreadyEnabled = r.GetBoolean(1);
+            }
+
+            if (!PasswordHasher.VerifyPassword(currentPassword, passwordHash))
+            {
+                throw new UnauthorizedAccessException("Current password is incorrect.");
+            }
+
+            if (alreadyEnabled)
+            {
+                throw new ConflictOperationException(
+                    "MFA_ALREADY_ENABLED",
+                    "TOTP MFA is already enabled on this account. Disable MFA before re-enrolling.");
+            }
+
             var office = await GetOfficeProfileAsync(cancellationToken);
             var secret = TotpAuthenticator.GenerateBase32Secret();
             var recoveryCodes = TotpAuthenticator.GenerateRecoveryCodes(8);
@@ -307,7 +357,6 @@ public sealed class PlatformTenancyService(
                 updCmd.CommandText = """
                     UPDATE platform.staff_users
                     SET totp_secret_base32 = @sec,
-                        totp_enabled = FALSE,
                         totp_last_used_step = NULL,
                         totp_recovery_hashes_jsonb = @rec
                     WHERE id = @id;
@@ -387,7 +436,7 @@ public sealed class PlatformTenancyService(
         }
     }
 
-    public async Task DisableTotpMfaAsync(string currentPassword, string? totpCode, CancellationToken cancellationToken)
+    public async Task DisableTotpMfaAsync(string currentPassword, string? totpCode, string? recoveryCode, CancellationToken cancellationToken)
     {
         var actor = actorContext.RequireAuthenticated();
         await unitOfWork.BeginTransactionAsync(cancellationToken);
@@ -397,10 +446,11 @@ public sealed class PlatformTenancyService(
             string? secret;
             bool enabled;
             long? lastStep;
+            string? recoveryHashesJson;
             await using (var selCmd = unitOfWork.Connection.CreateCommand())
             {
                 selCmd.Transaction = unitOfWork.CurrentTransaction;
-                selCmd.CommandText = "SELECT password_hash, totp_secret_base32, totp_enabled, totp_last_used_step FROM platform.staff_users WHERE id = @id FOR UPDATE;";
+                selCmd.CommandText = "SELECT password_hash, totp_secret_base32, totp_enabled, totp_last_used_step, totp_recovery_hashes_jsonb::text FROM platform.staff_users WHERE id = @id FOR UPDATE;";
                 selCmd.Parameters.AddWithValue("id", actor.UserId);
                 await using var r = await selCmd.ExecuteReaderAsync(cancellationToken);
                 if (!await r.ReadAsync(cancellationToken))
@@ -409,6 +459,7 @@ public sealed class PlatformTenancyService(
                 secret = r.IsDBNull(1) ? null : r.GetString(1);
                 enabled = r.GetBoolean(2);
                 lastStep = r.IsDBNull(3) ? null : r.GetInt64(3);
+                recoveryHashesJson = r.IsDBNull(4) ? null : r.GetString(4);
             }
 
             if (!PasswordHasher.VerifyPassword(currentPassword, hash))
@@ -416,10 +467,28 @@ public sealed class PlatformTenancyService(
                 throw new UnauthorizedAccessException("Current password is incorrect.");
             }
 
-            if (enabled && !string.IsNullOrWhiteSpace(secret) &&
-                !TotpAuthenticator.TryVerifyCode(secret, totpCode, clock.UtcNow, lastStep, out _))
+            if (enabled)
             {
-                throw new DomainRuleException("INVALID_TOTP_CODE", "A valid 6-digit authenticator code is required to disable MFA.");
+                var verified = false;
+                if (!string.IsNullOrWhiteSpace(totpCode) && !string.IsNullOrWhiteSpace(secret))
+                {
+                    verified = TotpAuthenticator.TryVerifyCode(secret, totpCode, clock.UtcNow, lastStep, out _);
+                }
+
+                if (!verified && !string.IsNullOrWhiteSpace(recoveryCode) && !string.IsNullOrWhiteSpace(recoveryHashesJson))
+                {
+                    var hashes = JsonSerializer.Deserialize<List<string>>(recoveryHashesJson, JsonOptions) ?? [];
+                    var candidateHash = PasswordHasher.ComputeSha256Hex(recoveryCode.Trim().ToUpperInvariant());
+                    if (hashes.Remove(candidateHash))
+                    {
+                        verified = true;
+                    }
+                }
+
+                if (!verified)
+                {
+                    throw new DomainRuleException("INVALID_TOTP_CODE", "A valid 6-digit authenticator code or unused recovery code is required to disable MFA.");
+                }
             }
 
             await using (var updCmd = unitOfWork.Connection.CreateCommand())
@@ -438,6 +507,7 @@ public sealed class PlatformTenancyService(
                 $"Disabled TOTP MFA for '{actor.Username}'."), cancellationToken);
 
             await unitOfWork.CommitAsync(cancellationToken);
+            actorContext.SetActor(actor with { MfaEnabled = false });
         }
         catch
         {
@@ -563,7 +633,7 @@ public sealed class PlatformTenancyService(
         await using var cmd = unitOfWork.Connection.CreateCommand();
         cmd.Transaction = unitOfWork.CurrentTransaction;
         cmd.CommandText = """
-            SELECT s.id, u.id, u.username, u.full_name, u.role, s.created_at_utc, s.expires_at_utc, s.revoked_at_utc, u.is_active, u.must_change_password
+            SELECT s.id, u.id, u.username, u.full_name, u.role, s.created_at_utc, s.expires_at_utc, s.revoked_at_utc, u.is_active, u.must_change_password, u.totp_enabled
             FROM platform.sessions s
             INNER JOIN platform.staff_users u ON u.id = s.user_id
             WHERE s.token_hash = @th;
@@ -574,7 +644,7 @@ public sealed class PlatformTenancyService(
         string username, fullName, role;
         DateTimeOffset createdAt, expiresAt;
         DateTimeOffset? revokedAt;
-        bool isActive, mustChangePassword;
+        bool isActive, mustChangePassword, mfaEnabled;
 
         await using (var reader = await cmd.ExecuteReaderAsync(cancellationToken))
         {
@@ -593,6 +663,7 @@ public sealed class PlatformTenancyService(
             revokedAt = reader.IsDBNull(7) ? null : reader.GetFieldValue<DateTimeOffset>(7);
             isActive = reader.GetBoolean(8);
             mustChangePassword = reader.GetBoolean(9);
+            mfaEnabled = reader.GetBoolean(10);
         }
 
         var absoluteLimit = createdAt.Add(AbsoluteMaxSessionLifetime);
@@ -615,7 +686,7 @@ public sealed class PlatformTenancyService(
         touchCmd.Parameters.AddWithValue("sid", sessionId);
         await touchCmd.ExecuteNonQueryAsync(cancellationToken);
 
-        return new AuthenticatedActor(userId, username, fullName, role, sessionId, mustChangePassword);
+        return new AuthenticatedActor(userId, username, fullName, role, sessionId, mustChangePassword, mfaEnabled);
     }
 
     public async Task<StaffUserDto> CreateStaffUserAsync(

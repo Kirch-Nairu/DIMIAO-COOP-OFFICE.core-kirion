@@ -113,28 +113,31 @@ if (verifyIdx >= 0 && verifyIdx + 1 < args.Length)
     return;
 }
 
-// Developer & Staging CLI entrypoint (`--dev-db-status`, `--dev-seed`, `--dev-stage-cutoff`, `--dev-reset --confirm-dev`)
-if (DevCliCommands.IsDevCliInvocation(args))
-{
-    var pgOpts = app.Services.GetRequiredService<PostgresConnectionOptions>();
-    if (pgOpts.AutoMigrateOnStartup && !string.IsNullOrWhiteSpace(pgOpts.MigrationConnectionString) && !args.Contains("--dev-reset", StringComparer.OrdinalIgnoreCase))
-    {
-        await using var migConn = new NpgsqlConnection(pgOpts.MigrationConnectionString);
-        await migConn.OpenAsync();
-        foreach (var installer in moduleInstallers.OrderBy(m => m.MigrationOrder))
-        {
-            await installer.EnsureSchemaAsync(migConn, pgOpts.AppRoleName, CancellationToken.None);
-        }
-    }
-
-    Environment.ExitCode = await DevCliCommands.ExecuteAsync(args, app.Services, app.Environment, moduleInstallers, pgOpts);
-    return;
-}
-
 var pgOptions = app.Services.GetRequiredService<PostgresConnectionOptions>();
 if (!Regex.IsMatch(pgOptions.AppRoleName, "^[a-zA-Z_][a-zA-Z0-9_]*$"))
 {
     throw new InvalidOperationException($"Invalid PostgreSQL app role identifier '{pgOptions.AppRoleName}'.");
+}
+
+// Developer & Staging CLI entrypoint (`--dev-db-status`, `--dev-seed`, `--dev-stage-cutoff`, `--dev-reset --confirm-dev`)
+if (DevCliCommands.IsDevCliInvocation(args))
+{
+    var skipAutoMigrate =
+        args.Contains("--dev-reset", StringComparer.OrdinalIgnoreCase) ||
+        args.Contains("--dev-db-status", StringComparer.OrdinalIgnoreCase);
+
+    if (pgOptions.AutoMigrateOnStartup && !string.IsNullOrWhiteSpace(pgOptions.MigrationConnectionString) && !skipAutoMigrate)
+    {
+        await using var migConn = new NpgsqlConnection(pgOptions.MigrationConnectionString);
+        await migConn.OpenAsync();
+        foreach (var installer in moduleInstallers.OrderBy(m => m.MigrationOrder))
+        {
+            await installer.EnsureSchemaAsync(migConn, pgOptions.AppRoleName, CancellationToken.None);
+        }
+    }
+
+    Environment.ExitCode = await DevCliCommands.ExecuteAsync(args, app.Services, app.Environment, moduleInstallers, pgOptions);
+    return;
 }
 
 if (pgOptions.AutoMigrateOnStartup && !string.IsNullOrWhiteSpace(pgOptions.MigrationConnectionString))

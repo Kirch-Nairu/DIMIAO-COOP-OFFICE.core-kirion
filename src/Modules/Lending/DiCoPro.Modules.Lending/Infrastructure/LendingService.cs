@@ -231,7 +231,7 @@ public sealed class LendingService(
                     PhysicalSerialTypes.CashVoucher, cvRef, "Lending", eventId, cancellationToken);
             }
 
-            // Record Treasury disbursement FIRST in canonical lock order (Loan -> Treasury -> Capital -> GL)
+            // Global canonical lock order (Loan -> Capital[CBU, SAVINGS] -> Treasury -> GL) prevents AB-BA deadlocks with CapitalDeposits!
             var jv = await accountingGl.PostOperationalEntryInActiveTxAsync(new PostJournalCommand(
                 releaseDate,
                 $"Loan release {loan.LoanNo} for {member.MemberCode} ({member.FullName})",
@@ -240,12 +240,7 @@ public sealed class LendingService(
                 eventId,
                 journalLines), cancellationToken);
 
-            // Record Treasury cash disbursement strictly for Net Proceeds (never gross principal!)
-            await treasuryService.RecordMovementInActiveTxAsync(new RecordTreasuryMovementCommand(
-                cashBankAccountId, releaseDate, "DISBURSEMENT", loan.NetProceedsAmount, member.FullName,
-                "Lending", eventId, MemberId: loan.MemberId, OrCvRef: cvRef ?? loan.LoanNo, JournalEntryId: jv.Id), cancellationToken);
-
-            // Credit member Savings & CBU subledgers atomically inside the same ACID transaction!
+            // Credit member CBU & Savings subledgers BEFORE locking Treasury cash/bank account!
             if (loan.CbuRetentionAmount > 0m)
             {
                 await capitalService.CreditLoanRetentionInActiveTxAsync(
@@ -259,6 +254,11 @@ public sealed class LendingService(
                     loan.MemberId, CapitalAccountTypes.Savings, releaseDate, loan.SavingsRetentionAmount,
                     eventId, jv.Id, cvRef ?? loan.LoanNo, cancellationToken);
             }
+
+            // Record Treasury cash disbursement strictly for Net Proceeds (never gross principal!)
+            await treasuryService.RecordMovementInActiveTxAsync(new RecordTreasuryMovementCommand(
+                cashBankAccountId, releaseDate, "DISBURSEMENT", loan.NetProceedsAmount, member.FullName,
+                "Lending", eventId, MemberId: loan.MemberId, OrCvRef: cvRef ?? loan.LoanNo, JournalEntryId: jv.Id), cancellationToken);
 
             // Generate exact centavo amortization schedule from frozen contract snapshot
             var schedule = LoanCalculationEngine.GenerateSchedule(

@@ -58,8 +58,8 @@ public sealed class PlatformTenancyModuleInstaller : IModuleInstaller
             return Results.NoContent();
         });
 
-        auth.MapPost("/mfa/setup", async (PlatformTenancyService svc, CancellationToken ct) =>
-            Results.Ok(await svc.BeginTotpEnrollmentAsync(ct)));
+        auth.MapPost("/mfa/setup", async (SetupTotpRequest req, PlatformTenancyService svc, CancellationToken ct) =>
+            Results.Ok(await svc.BeginTotpEnrollmentAsync(req.CurrentPassword, ct)));
 
         auth.MapPost("/mfa/verify", async (VerifyTotpRequest req, PlatformTenancyService svc, CancellationToken ct) =>
         {
@@ -69,7 +69,7 @@ public sealed class PlatformTenancyModuleInstaller : IModuleInstaller
 
         auth.MapPost("/mfa/disable", async (DisableTotpRequest req, PlatformTenancyService svc, CancellationToken ct) =>
         {
-            await svc.DisableTotpMfaAsync(req.CurrentPassword, req.TotpCode, ct);
+            await svc.DisableTotpMfaAsync(req.CurrentPassword, req.TotpCode, req.RecoveryCode, ct);
             return Results.NoContent();
         });
 
@@ -83,7 +83,7 @@ public sealed class PlatformTenancyModuleInstaller : IModuleInstaller
         auth.MapGet("/me", (IActorContext actorContext) =>
         {
             var actor = actorContext.RequireAuthenticated();
-            return Results.Ok(new { actor.UserId, actor.Username, actor.FullName, actor.Role, actor.MustChangePassword });
+            return Results.Ok(new { actor.UserId, actor.Username, actor.FullName, actor.Role, actor.MustChangePassword, actor.MfaEnabled });
         });
 
         var platform = endpoints.MapGroup("/platform");
@@ -216,8 +216,9 @@ public sealed class PlatformTenancyModuleInstaller : IModuleInstaller
     public sealed record BootstrapAdminRequest(string Username, string FullName, string Password, string? Role);
     public sealed record LoginRequest(string Username, string Password, string? TotpCode = null, string? RecoveryCode = null);
     public sealed record ChangePasswordRequest(string CurrentPassword, string NewPassword);
+    public sealed record SetupTotpRequest(string CurrentPassword);
     public sealed record VerifyTotpRequest(string TotpCode);
-    public sealed record DisableTotpRequest(string CurrentPassword, string? TotpCode = null);
+    public sealed record DisableTotpRequest(string CurrentPassword, string? TotpCode = null, string? RecoveryCode = null);
     public sealed record CreateStaffUserRequest(string Username, string FullName, string Password, string Role);
     public sealed record SaveOfficeProfileRequest(
         string CooperativeName,

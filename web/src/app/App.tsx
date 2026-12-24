@@ -20,6 +20,7 @@ interface AuthUser {
   fullName: string;
   role: string;
   mustChangePassword?: boolean;
+  mfaEnabled?: boolean;
 }
 
 interface MfaSetupResponse {
@@ -69,6 +70,8 @@ function AuthGate({ onAuthenticated }: { onAuthenticated: () => void }) {
   const [fullName, setFullName] = useState('Branch Head');
   const [password, setPassword] = useState('');
   const [totpCode, setTotpCode] = useState('');
+  const [recoveryCode, setRecoveryCode] = useState('');
+  const [useRecoveryCode, setUseRecoveryCode] = useState(false);
   const [mfaChallenge, setMfaChallenge] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -79,19 +82,22 @@ function AuthGate({ onAuthenticated }: { onAuthenticated: () => void }) {
         body: JSON.stringify({
           username,
           password,
-          totpCode: mfaChallenge && totpCode.trim() ? totpCode.trim() : null,
+          totpCode: mfaChallenge && !useRecoveryCode && totpCode.trim() ? totpCode.trim() : null,
+          recoveryCode: mfaChallenge && useRecoveryCode && recoveryCode.trim() ? recoveryCode.trim() : null,
         }),
       }),
     onSuccess: () => {
       setError(null);
       setMfaChallenge(false);
+      setUseRecoveryCode(false);
       setTotpCode('');
+      setRecoveryCode('');
       onAuthenticated();
     },
     onError: (err: Error) => {
       if (err instanceof ApiClientError && err.code === 'MFA_REQUIRED') {
         setMfaChallenge(true);
-        setError('Enter the 6-digit code from your Google Authenticator app.');
+        setError('Enter the 6-digit code from your Google Authenticator app or switch to a single-use recovery code.');
         return;
       }
       setError(err.message);
@@ -188,20 +194,44 @@ function AuthGate({ onAuthenticated }: { onAuthenticated: () => void }) {
           </div>
 
           {mfaChallenge ? (
-            <div>
-              <label htmlFor="auth-totp" className="block text-xs font-semibold text-[#20252B]">
-                Google Authenticator 6-Digit Code
-              </label>
-              <input
-                id="auth-totp"
-                inputMode="numeric"
-                maxLength={6}
-                placeholder="123456"
-                className="mt-1 w-full rounded border border-[#C9CFD7] px-3 py-2 font-mono text-sm tracking-widest"
-                value={totpCode}
-                onChange={(e) => setTotpCode(e.target.value)}
-                required
-              />
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <label htmlFor={useRecoveryCode ? 'auth-recovery' : 'auth-totp'} className="block text-xs font-semibold text-[#20252B]">
+                  {useRecoveryCode ? 'Single-Use Recovery Code' : 'Google Authenticator 6-Digit Code'}
+                </label>
+                <button
+                  type="button"
+                  className="text-xs font-semibold text-[#315E91] underline"
+                  onClick={() => {
+                    setUseRecoveryCode((prev) => !prev);
+                    setTotpCode('');
+                    setRecoveryCode('');
+                  }}
+                >
+                  {useRecoveryCode ? 'Use 6-digit TOTP code' : 'Use recovery code'}
+                </button>
+              </div>
+              {useRecoveryCode ? (
+                <input
+                  id="auth-recovery"
+                  placeholder="XXXXX-XXXXX"
+                  className="mt-1 w-full rounded border border-[#C9CFD7] px-3 py-2 font-mono text-sm uppercase tracking-wider"
+                  value={recoveryCode}
+                  onChange={(e) => setRecoveryCode(e.target.value)}
+                  required
+                />
+              ) : (
+                <input
+                  id="auth-totp"
+                  inputMode="numeric"
+                  maxLength={6}
+                  placeholder="123456"
+                  className="mt-1 w-full rounded border border-[#C9CFD7] px-3 py-2 font-mono text-sm tracking-widest"
+                  value={totpCode}
+                  onChange={(e) => setTotpCode(e.target.value)}
+                  required
+                />
+              )}
             </div>
           ) : null}
 
@@ -331,11 +361,27 @@ function AuditTrailPage() {
   );
 }
 
-function SecurityMfaPage({ onPasswordChanged }: { onPasswordChanged?: () => void }) {
+function SecurityMfaPage({
+  mfaEnabled = false,
+  hideMfaSection = false,
+  onPasswordChanged,
+  onMfaStatusChanged,
+  onSignOut,
+}: {
+  mfaEnabled?: boolean;
+  hideMfaSection?: boolean;
+  onPasswordChanged?: () => void;
+  onMfaStatusChanged?: () => void;
+  onSignOut?: () => void;
+}) {
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
+  const [mfaPassword, setMfaPassword] = useState('');
   const [setupData, setSetupData] = useState<MfaSetupResponse | null>(null);
   const [verifyCode, setVerifyCode] = useState('');
+  const [disablePassword, setDisablePassword] = useState('');
+  const [disableCode, setDisableCode] = useState('');
+  const [disableUseRecovery, setDisableUseRecovery] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
 
   const changePwd = useMutation({
@@ -354,8 +400,15 @@ function SecurityMfaPage({ onPasswordChanged }: { onPasswordChanged?: () => void
   });
 
   const beginMfa = useMutation({
-    mutationFn: () => apiRequest<MfaSetupResponse>('/api/v1/auth/mfa/setup', { method: 'POST' }),
+    mutationFn: () => {
+      if (!mfaPassword) return Promise.reject(new Error('Enter your current password to begin MFA enrollment.'));
+      return apiRequest<MfaSetupResponse>('/api/v1/auth/mfa/setup', {
+        method: 'POST',
+        body: JSON.stringify({ currentPassword: mfaPassword }),
+      });
+    },
     onSuccess: (data) => {
+      setMfaPassword('');
       setSetupData(data);
       setStatus('Add the Base32 secret or otpauth URI to Google Authenticator, then enter a 6-digit code below to activate.');
     },
@@ -370,7 +423,28 @@ function SecurityMfaPage({ onPasswordChanged }: { onPasswordChanged?: () => void
       }),
     onSuccess: () => {
       setVerifyCode('');
+      setSetupData(null);
       setStatus('Offline Google Authenticator TOTP MFA is now ENABLED on your account.');
+      onMfaStatusChanged?.();
+    },
+    onError: (e: Error) => setStatus(e.message),
+  });
+
+  const disableMfa = useMutation({
+    mutationFn: () =>
+      apiRequest('/api/v1/auth/mfa/disable', {
+        method: 'POST',
+        body: JSON.stringify({
+          currentPassword: disablePassword,
+          totpCode: !disableUseRecovery && disableCode.trim() ? disableCode.trim() : null,
+          recoveryCode: disableUseRecovery && disableCode.trim() ? disableCode.trim() : null,
+        }),
+      }),
+    onSuccess: () => {
+      setDisablePassword('');
+      setDisableCode('');
+      setStatus('TOTP MFA has been disabled on your account.');
+      onMfaStatusChanged?.();
     },
     onError: (e: Error) => setStatus(e.message),
   });
@@ -378,7 +452,22 @@ function SecurityMfaPage({ onPasswordChanged }: { onPasswordChanged?: () => void
   return (
     <div className="space-y-4">
       <section className="rounded-md border border-[#E2E5E9] bg-white p-5">
-        <h2 className="text-base font-bold text-[#24364B]">Account Security: Password &amp; Offline Google Authenticator (TOTP)</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-base font-bold text-[#24364B]">
+            {hideMfaSection
+              ? 'Password Update Required Before Continuing'
+              : 'Account Security: Password & Offline Google Authenticator (TOTP)'}
+          </h2>
+          {onSignOut ? (
+            <button
+              type="button"
+              onClick={onSignOut}
+              className="rounded border border-[#C9CFD7] px-3 py-1 text-xs font-semibold text-[#24364B]"
+            >
+              Sign Out
+            </button>
+          ) : null}
+        </div>
         {status ? <div className="mt-3 rounded border border-[#C0D4EA] bg-[#EEF4FA] px-3 py-2 text-xs text-[#244A75]">{status}</div> : null}
 
         <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -389,30 +478,99 @@ function SecurityMfaPage({ onPasswordChanged }: { onPasswordChanged?: () => void
           </button>
         </div>
 
-        <div className="mt-6 border-t border-[#E2E5E9] pt-4">
-          <button type="button" disabled={beginMfa.isPending} className="rounded border border-[#24364B] px-3 py-1.5 text-xs font-semibold text-[#24364B] disabled:opacity-50" onClick={() => beginMfa.mutate()}>
-            Set Up Google Authenticator (Offline RFC 6238 TOTP)
-          </button>
+        {!hideMfaSection ? (
+          <div className="mt-6 border-t border-[#E2E5E9] pt-4">
+            <div className="flex items-center gap-2 text-xs">
+              <span className="font-semibold text-[#20252B]">Offline TOTP MFA Status:</span>
+              <span className="rounded border border-[#C0D4EA] bg-[#EEF4FA] px-2 py-0.5 font-mono font-semibold text-[#244A75]">
+                {mfaEnabled ? 'ENABLED' : 'NOT ENABLED'}
+              </span>
+            </div>
 
-          {setupData ? (
-            <div className="mt-3 space-y-2 rounded border border-[#E2E5E9] bg-[#F7F7F5] p-3 text-xs">
-              <div><span className="font-semibold">Manual Setup Key (Base32):</span> <code className="font-mono font-bold text-[#24364B]">{setupData.secretBase32}</code></div>
-              <div className="break-all"><span className="font-semibold">Authenticator URI:</span> <code className="font-mono text-[11px]">{setupData.otpAuthUri}</code></div>
-              <div>
-                <span className="font-semibold">One-Time Recovery Codes (Store Offline):</span>
-                <div className="mt-1 grid grid-cols-2 gap-1 font-mono sm:grid-cols-4">
-                  {setupData.recoveryCodes.map((c) => <span key={c} className="rounded bg-white px-2 py-0.5 border border-[#E2E5E9]">{c}</span>)}
+            {mfaEnabled ? (
+              <div className="mt-3 space-y-2 rounded border border-[#E2E5E9] bg-[#F7F7F5] p-3 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-[#20252B]">Disable Google Authenticator MFA</span>
+                  <button
+                    type="button"
+                    className="font-semibold text-[#315E91] underline"
+                    onClick={() => {
+                      setDisableUseRecovery((prev) => !prev);
+                      setDisableCode('');
+                    }}
+                  >
+                    {disableUseRecovery ? 'Use 6-digit TOTP code' : 'Use recovery code'}
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  <input
+                    type="password"
+                    aria-label="Current password to disable MFA"
+                    placeholder="Current password"
+                    className="rounded border border-[#C9CFD7] bg-white px-2.5 py-1.5 text-xs"
+                    value={disablePassword}
+                    onChange={(e) => setDisablePassword(e.target.value)}
+                  />
+                  <input
+                    aria-label={disableUseRecovery ? 'Single-use recovery code' : '6-digit TOTP code'}
+                    placeholder={disableUseRecovery ? 'Recovery code (XXXXX-XXXXX)' : '6-digit TOTP code'}
+                    className="rounded border border-[#C9CFD7] bg-white px-2.5 py-1.5 font-mono text-xs"
+                    value={disableCode}
+                    onChange={(e) => setDisableCode(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    disabled={disableMfa.isPending || !disablePassword || !disableCode.trim()}
+                    className="rounded bg-[#B54747] px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
+                    onClick={() => disableMfa.mutate()}
+                  >
+                    Disable MFA
+                  </button>
                 </div>
               </div>
-              <div className="mt-2 flex gap-2">
-                <input aria-label="6-digit verification code" maxLength={6} placeholder="6-digit TOTP code" className="rounded border border-[#C9CFD7] bg-white px-2.5 py-1 font-mono text-xs" value={verifyCode} onChange={(e) => setVerifyCode(e.target.value)} />
-                <button type="button" disabled={confirmMfa.isPending} className="rounded bg-[#315E91] px-3 py-1 text-xs font-semibold text-white disabled:opacity-50" onClick={() => confirmMfa.mutate()}>
-                  Verify &amp; Enable MFA
-                </button>
+            ) : (
+              <div className="mt-3 space-y-3">
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    type="password"
+                    aria-label="Current password for MFA setup"
+                    placeholder="Confirm current password"
+                    className="rounded border border-[#C9CFD7] px-3 py-1.5 text-xs"
+                    value={mfaPassword}
+                    onChange={(e) => setMfaPassword(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    disabled={beginMfa.isPending || !mfaPassword}
+                    className="rounded border border-[#24364B] px-3 py-1.5 text-xs font-semibold text-[#24364B] disabled:opacity-50"
+                    onClick={() => beginMfa.mutate()}
+                  >
+                    Set Up Google Authenticator (Offline RFC 6238 TOTP)
+                  </button>
+                </div>
+
+                {setupData ? (
+                  <div className="space-y-2 rounded border border-[#E2E5E9] bg-[#F7F7F5] p-3 text-xs">
+                    <div><span className="font-semibold">Manual Setup Key (Base32):</span> <code className="font-mono font-bold text-[#24364B]">{setupData.secretBase32}</code></div>
+                    <div className="break-all"><span className="font-semibold">Authenticator URI:</span> <code className="font-mono text-[11px]">{setupData.otpAuthUri}</code></div>
+                    <div>
+                      <span className="font-semibold">One-Time Recovery Codes (Store Offline):</span>
+                      <div className="mt-1 grid grid-cols-2 gap-1 font-mono sm:grid-cols-4">
+                        {setupData.recoveryCodes.map((c) => <span key={c} className="rounded border border-[#E2E5E9] bg-white px-2 py-0.5">{c}</span>)}
+                      </div>
+                    </div>
+                    <div className="mt-2 flex gap-2">
+                      <input aria-label="6-digit verification code" maxLength={6} placeholder="6-digit TOTP code" className="rounded border border-[#C9CFD7] bg-white px-2.5 py-1 font-mono text-xs" value={verifyCode} onChange={(e) => setVerifyCode(e.target.value)} />
+                      <button type="button" disabled={confirmMfa.isPending} className="rounded bg-[#315E91] px-3 py-1 text-xs font-semibold text-white disabled:opacity-50" onClick={() => confirmMfa.mutate()}>
+                        Verify &amp; Enable MFA
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
               </div>
-            </div>
-          ) : null}
-        </div>
+            )}
+          </div>
+        ) : null}
       </section>
     </div>
   );
@@ -446,7 +604,11 @@ function AuthenticatedWorkspace() {
     return (
       <div className="min-h-screen bg-[#F7F7F5] p-6">
         <div className="mx-auto max-w-2xl">
-          <SecurityMfaPage onPasswordChanged={() => qc.invalidateQueries({ queryKey: ['auth-me'] })} />
+          <SecurityMfaPage
+            hideMfaSection
+            onPasswordChanged={() => qc.invalidateQueries({ queryKey: ['auth-me'] })}
+            onSignOut={() => logoutMutation.mutate()}
+          />
         </div>
       </div>
     );
@@ -513,7 +675,15 @@ function AuthenticatedWorkspace() {
           <Route path="/commercial" element={<CommercialDocumentsPage />} />
           <Route path="/migration" element={<MigrationAndBackupsPage />} />
           <Route path="/audit" element={<AuditTrailPage />} />
-          <Route path="/security" element={<SecurityMfaPage />} />
+          <Route
+            path="/security"
+            element={
+              <SecurityMfaPage
+                mfaEnabled={Boolean(meQuery.data.mfaEnabled)}
+                onMfaStatusChanged={() => qc.invalidateQueries({ queryKey: ['auth-me'] })}
+              />
+            }
+          />
           <Route path="*" element={<OnboardingSetupPage />} />
         </Routes>
       </main>

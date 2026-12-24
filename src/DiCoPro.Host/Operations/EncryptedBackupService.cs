@@ -180,7 +180,8 @@ public sealed class EncryptedBackupService(IConfiguration configuration, Postgre
             {
                 await adminConn.OpenAsync(cancellationToken);
                 await using var createCmd = adminConn.CreateCommand();
-                createCmd.CommandText = $"CREATE DATABASE \"{tempDbName}\" OWNER \"{csb.Username}\";";
+                var escapedOwner = (csb.Username ?? "dicopro_migrator").Replace("\"", "\"\"");
+                createCmd.CommandText = $"CREATE DATABASE \"{tempDbName}\" OWNER \"{escapedOwner}\";";
                 await createCmd.ExecuteNonQueryAsync(cancellationToken);
             }
 

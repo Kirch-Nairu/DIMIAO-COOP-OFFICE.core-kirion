@@ -100,6 +100,7 @@ export function LendingPage() {
     mutationFn: ({ id, decision }: { id: string; decision: 'APPROVED' | 'WAIVED' }) =>
       apiRequest(`/api/v1/loans/servicing/penalties/${id}/decide`, {
         method: 'POST',
+        idempotencyKey: `penalty-decide-${id}-${decision}`,
         body: JSON.stringify({ decision, reason: `Officer ${decision.toLowerCase()} via Penalty Review Queue` }),
       }),
     onSuccess: () => {

@@ -33,10 +33,9 @@ public sealed partial class SessionAndIdempotencyMiddleware(RequestDelegate next
             if (!string.IsNullOrWhiteSpace(origin) && Uri.TryCreate(origin, UriKind.Absolute, out var originUri))
             {
                 var reqHost = context.Request.Host;
-                var originPort = originUri.IsDefaultPort ? (int?)null : originUri.Port;
-                var reqPort = reqHost.Port;
+                var expectedPort = reqHost.Port ?? (context.Request.IsHttps ? 443 : 80);
                 if (!string.Equals(originUri.Host, reqHost.Host, StringComparison.OrdinalIgnoreCase) ||
-                    (reqPort.HasValue && originPort.HasValue && reqPort.Value != originPort.Value))
+                    originUri.Port != expectedPort)
                 {
                     context.Response.StatusCode = StatusCodes.Status403Forbidden;
                     await context.Response.WriteAsJsonAsync(new
@@ -244,6 +243,6 @@ public sealed partial class SessionAndIdempotencyMiddleware(RequestDelegate next
         contentType.Contains("json", StringComparison.OrdinalIgnoreCase)
         || contentType.StartsWith("text/", StringComparison.OrdinalIgnoreCase);
 
-    [GeneratedRegex(@"^/api/v1/(treasury/(receipts|disbursements|transfers)|capital/(deposits|withdrawals(/[0-9a-fA-F-]+/approve)?)|loans(/[0-9a-fA-F-]+/(approve|release|payments|restructure))?|commercial/invoices(/[0-9a-fA-F-]+/settle)?|accounting/journals/(manual|[0-9a-fA-F-]+/(post|reverse)))$", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^/api/v1/(treasury/(receipts|disbursements|transfers)|capital/(deposits|withdrawals(/[0-9a-fA-F-]+/approve)?)|loans(/([0-9a-fA-F-]+/(approve|release|payments|restructure)|servicing/penalties/[0-9a-fA-F-]+/decide))?|commercial/invoices(/[0-9a-fA-F-]+/settle)?|accounting/journals/(manual|[0-9a-fA-F-]+/(post|reverse)))$", RegexOptions.IgnoreCase)]
     private static partial Regex FinancialMutationRegex();
 }

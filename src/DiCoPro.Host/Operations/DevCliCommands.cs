@@ -123,6 +123,18 @@ public static class DevCliCommands
             return 1;
         }
 
+        var csb = new NpgsqlConnectionStringBuilder(pgOptions.MigrationConnectionString);
+        var host = (csb.Host ?? string.Empty).Trim();
+        var isLoopback =
+            string.Equals(host, "127.0.0.1", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(host, "::1", StringComparison.OrdinalIgnoreCase);
+        if (!isLoopback)
+        {
+            Console.Error.WriteLine($"BLOCKED: --dev-reset is strictly restricted to loopback PostgreSQL hosts (127.0.0.1, localhost, ::1). Refusing target host '{host}'.");
+            return 2;
+        }
+
         await using var conn = new NpgsqlConnection(pgOptions.MigrationConnectionString);
         await conn.OpenAsync();
 

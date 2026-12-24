@@ -28,7 +28,8 @@ public sealed record AuthenticatedActor(
     string FullName,
     string Role,
     Guid SessionId,
-    bool MustChangePassword = false)
+    bool MustChangePassword = false,
+    bool MfaEnabled = false)
 {
     public bool IsInRole(params string[] roles) =>
         roles.Any(r => string.Equals(r, Role, StringComparison.OrdinalIgnoreCase));

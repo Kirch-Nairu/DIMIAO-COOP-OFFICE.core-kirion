@@ -307,6 +307,7 @@ public sealed class PolicyRulesService(
         string boardResolutionRef,
         CancellationToken cancellationToken)
     {
+        actorContext.RequireRole(CooperativeRoles.BranchHead, CooperativeRoles.Bookkeeper, CooperativeRoles.SystemAdmin);
         await unitOfWork.OpenAsync(cancellationToken);
         var source = await GetByIdReadOnlyAsync(sourceVersionId, cancellationToken);
         return await CreateDraftPolicyAsync(

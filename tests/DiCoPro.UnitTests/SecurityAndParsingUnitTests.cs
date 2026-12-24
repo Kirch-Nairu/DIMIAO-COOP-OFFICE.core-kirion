@@ -121,5 +121,20 @@ public sealed class SecurityAndParsingUnitTests
             activeCoaSystemRoles: new HashSet<string> { SystemAccountRoles.CashOnHand });
         Assert.False(missingCoaPreview.IsValid);
         Assert.Contains(missingCoaPreview.Errors, e => e.Contains(SystemAccountRoles.LoansReceivable, StringComparison.Ordinal));
+
+        // PostingRule dry-run must reject unmapped COA system roles and accept mapped ones
+        var activeRoles = new HashSet<string> { SystemAccountRoles.CashOnHand, SystemAccountRoles.OtherOperatingIncome };
+        var badPostingRule = PolicyDryRunSimulator.Simulate(
+            PolicyDomains.PostingRule,
+            """{"debitRole":"CASH_ON_HAND","creditRole":"NONEXISTENT_GL_ROLE"}""",
+            activeCoaSystemRoles: activeRoles);
+        Assert.False(badPostingRule.IsValid);
+        Assert.Contains(badPostingRule.Errors, e => e.Contains("NONEXISTENT_GL_ROLE", StringComparison.Ordinal));
+
+        var goodPostingRule = PolicyDryRunSimulator.Simulate(
+            PolicyDomains.PostingRule,
+            """{"debitRole":"CASH_ON_HAND","creditRole":"OTHER_OPERATING_INCOME"}""",
+            activeCoaSystemRoles: activeRoles);
+        Assert.True(goodPostingRule.IsValid);
     }
 }

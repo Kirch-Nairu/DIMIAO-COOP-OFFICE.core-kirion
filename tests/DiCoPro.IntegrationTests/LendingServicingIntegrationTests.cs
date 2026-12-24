@@ -91,7 +91,7 @@ public sealed class LendingServicingIntegrationTests(DisposablePostgresFixture p
         Assert.All(schedBeforeApproval!, s => Assert.Equal(0.00m, s.PenaltyAssessed));
 
         // Loan Officer approves penalty #1 -> flows to installment penalty_assessed
-        var approvePen = await loClient.PostAsJsonAsync($"/api/v1/loans/servicing/penalties/{suggestions[0].Id}/decide", new
+        var approvePen = await loClient.PostJsonIdempotentAsync($"/api/v1/loans/servicing/penalties/{suggestions[0].Id}/decide", new
         {
             decision = "APPROVED",
             reason = "Confirmed 42 days overdue"
@@ -102,14 +102,14 @@ public sealed class LendingServicingIntegrationTests(DisposablePostgresFixture p
         Assert.Equal(suggestions[0].SuggestedAmount, schedAfterApproval![0].PenaltyAssessed);
 
         // Loan Officer cannot waive penalty #2 (403); Branch Head waives penalty #2 (dual-controlled, maker != checker!)
-        var loWaive = await loClient.PostAsJsonAsync($"/api/v1/loans/servicing/penalties/{suggestions[1].Id}/decide", new
+        var loWaive = await loClient.PostJsonIdempotentAsync($"/api/v1/loans/servicing/penalties/{suggestions[1].Id}/decide", new
         {
             decision = "WAIVED",
             reason = "Trying to waive"
         });
         Assert.Equal(HttpStatusCode.Forbidden, loWaive.StatusCode);
 
-        var bhWaive = await bhClient.PostAsJsonAsync($"/api/v1/loans/servicing/penalties/{suggestions[1].Id}/decide", new
+        var bhWaive = await bhClient.PostJsonIdempotentAsync($"/api/v1/loans/servicing/penalties/{suggestions[1].Id}/decide", new
         {
             decision = "WAIVED",
             reason = "Typhoon crop relief waiver"
