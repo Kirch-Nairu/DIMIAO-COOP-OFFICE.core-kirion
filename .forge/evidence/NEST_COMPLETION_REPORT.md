@@ -23,8 +23,9 @@ All files established strictly inside `C:/Users/arane/.gemini/antigravity/scratc
 11. [.forge/ENGINEERING_LOG.md](../ENGINEERING_LOG.md) — Append-only engineering event record.
 12. [.forge/CONTINUITY.md](../CONTINUITY.md) — Session continuity handoff & non-reopen list.
 13. [.forge/ACTIVE_WORK_LEDGER.md](../ACTIVE_WORK_LEDGER.md) — Active work coordination table (`M-001` candidate, `W-001` planned).
-14. [.forge/handoffs/001-foundation-modular-monolith.md](../handoffs/001-foundation-modular-monolith.md) — First bounded Code Writer handoff (`W-001`).
-15. [.forge/handoffs/001-bootstrap-packet.md](../handoffs/001-bootstrap-packet.md) — Fresh-chat Code Writer Bootstrap Packet.
+14. [.forge/evidence/NEST_COMPLETION_REPORT.md](NEST_COMPLETION_REPORT.md) — Nest Completion & mechanical predicate report.
+15. [.forge/handoffs/001-foundation-modular-monolith.md](../handoffs/001-foundation-modular-monolith.md) — First bounded Code Writer handoff (`W-001`).
+16. [.forge/handoffs/001-bootstrap-packet.md](../handoffs/001-bootstrap-packet.md) — Fresh-chat Code Writer Bootstrap Packet.
 
 ## Mechanically verified predicates
 
@@ -33,6 +34,7 @@ Verified by read-only Python structural check prior to commit on `forge/nest-ini
 - `NEST-1` — `SSOT_CURRENT.md`, `ARCHITECTURE.md`, `ENGINEERING_LOG.md`, `decisions/ADR-0001..0004`, and `CONTINUITY.md` exist.
 - `NEST-2` — `GOVERNANCE.md` (role, branch, validation, evidence, integration, recovery policies) and `ACTIVE_WORK_LEDGER.md` exist.
 - Internal relative Markdown links across `AGENTS.md` and `.forge/**/*.md` resolve inside `dicopro-mpc` with zero broken links.
+- Semantic Naming & Readability self-check + independent frozen-SHA review confirmed zero material naming violations across all 16 files and proposed permanent software artifacts.
 - Zero modifications to `docs/source/`, `docs/discovery/`, or `docs/architecture/`; zero application code written during nesting.
 - Zero modifications to the external canonical OperationForge pin (`C:/Users/arane/.gemini/operationforge/repo`).
 

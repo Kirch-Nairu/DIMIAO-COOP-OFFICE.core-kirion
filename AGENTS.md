@@ -49,6 +49,7 @@ All agents and writers MUST preserve these invariants unless Engineer Kirch expl
 
 - `docs/source/`, `docs/discovery/`, `docs/architecture/` — Canonical discovery inputs (read-only historical record; do not rewrite discovery exports).
 - `.forge/` — OperationForge durable project memory, authority, ADRs, governance, continuity, handoffs, and evidence (Maintainer-owned; writers never self-promote or alter accepted authority).
+- `src/DiCoPro.BuildingBlocks/` — Shared minimal kernel primitives (`Money`, `IBusinessClock`, `IDomainEvent`, `IModuleInstaller`; zero business rules).
 - `src/DiCoPro.Host/` — ASP.NET Core composition root, Windows Service entrypoint, SPA host, backup scheduler.
 - `src/Modules/<ModuleName>/` — Bounded Modular Monolith assemblies (each owns its domain, persistence/migrations, and explicit contracts).
 - `web/` — React + TypeScript SPA frontend.

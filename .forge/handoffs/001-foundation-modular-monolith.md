@@ -24,7 +24,7 @@ Establish the clean, compiling, test-verified **Modular Monolith foundation** fo
 ## Git authority
 
 - **SOURCE_BRANCH:** `main` *(after Engineer Kirch merges `forge/nest-init`; or `forge/nest-init` ONLY if explicitly authorized by Engineer Kirch)*
-- **EXACT_STARTING_SHA:** `<SUBSTITUTE_EXACT_40_CHAR_POST_NEST_SHA_BEFORE_LAUNCH>`
+- **EXACT_STARTING_SHA:** Supplied at launch via the pasted [001-bootstrap-packet.md](001-bootstrap-packet.md) `STARTING SHA` field (must be the exact 40-character post-merge `main` SHA, or explicitly authorized `forge/nest-init` SHA — never self-embedded in this committed handoff file)
 - **TARGET_BRANCH:** `feat/foundation-modular-monolith`
 - **EXPECTED_REMOTE:** `NONE` (local-only repository)
 
@@ -114,8 +114,8 @@ Verify exact starting SHA, active branch, clean working tree, and `C:/Users/aran
 ## Stop conditions
 
 Stop immediately, preserve state, and return a `BLOCKED` report to the Maintainer if:
-- `EXACT_STARTING_SHA` is missing/placeholder or does not match `git rev-parse HEAD`.
-- `.NET SDK` (8.0+ or 9.0+) or `Node.js` (20+) is not installed on the workstation.
+- The launch Bootstrap Packet `STARTING SHA` is missing/placeholder or does not match `git rev-parse HEAD`.
+- `.NET SDK` (8.0+) or `Node.js` (20+) is not installed on the workstation.
 - Any requirement conflicts with `AGENTS.md` or `ADR-0001..0004`.
 
 ## Sandbox recovery
@@ -135,6 +135,7 @@ Return a concise structured Writer Report containing:
 - Repository, branch (`feat/foundation-modular-monolith`), exact starting SHA, and exact candidate HEAD SHA.
 - Commit list and changed files summary.
 - Exact validation commands run, exit codes, and `E0–E7` classifications (`TESTED`, `RUNTIME_OBSERVED`, `NOT_RUN`, `BLOCKED`).
+- Explicit semantic-naming self-check covering all changed paths and newly introduced permanent identifiers/namespaces/schemas/routes per OperationForge `AGENTS.md` (zero temporary phase/sprint/wave/mission/agent labels).
 - Any toolchain limitations, open notes, or failure classes.
 - Explicit return of authority to Maintainer / Engineer Kirch.
 
