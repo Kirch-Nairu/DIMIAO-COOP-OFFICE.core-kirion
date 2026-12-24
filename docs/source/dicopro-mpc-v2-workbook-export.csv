@@ -1,0 +1,284 @@
+DiCoPro MPC | DIGITAL COOPERATIVE MANAGEMENT SYSTEM – VERSION 2,
+"Centralized member, credit, patronage and accounting registers | Designed for 1,200 members",
+,
+MASTER DATABASE,Encode approximately 773 members in Member Directory first. Assign permanent IDs such as DCP-0001. Use the same ID in every transaction register.
+ONE MASTER COPY,Maintain one controlled master workbook on the designated office computer. Assign a custodian and back up daily. Never maintain multiple uncontrolled master copies.
+MULTI-USER EDITING,"For simultaneous editing, place the workbook in an access-controlled Microsoft 365 OneDrive/SharePoint location and use supported Excel co-authoring. Without this, use one editor at a time. An ordinary shared network folder is not a safe concurrent-editing solution."
+RECORD KEEPING,Add one row for every transaction. Do not delete or overwrite historical transactions. Correct errors with documented reversals or adjustments.
+LOAN CONTROL,Enter actual approved loan terms. Penalty assessment is manual and requires Loan Officer review against the current Board-approved policy and signed Promissory Note.
+ACCOUNTING CONTROL,"Use an accountant/bookkeeper-approved Chart of Accounts and balanced debit/credit journal entries. This workbook is a bookkeeping aid, not a substitute for audited books or bank reconciliation."
+OPENING BALANCES,"Reconcile CBU, savings, individual loans, cash and bank balances against official ledgers as of one cut-off date before go-live."
+PRIVACY,"Restrict access to authorized personnel. Use device/file encryption, strong passwords, secure backups and written retention rules. Observe the Data Privacy Act and CDA requirements."
+PILOT FIRST,Test with 10–20 members and sample transactions. Validate every calculated balance against paper records before encoding all members.
+DiCoPro MPC | MANAGEMENT DASHBOARD,,,,
+Operational snapshot. Validate source registers and official books before reporting.,,,,
+,,,,
+Total Members,5,,Total Loan Releases,48000
+Regular Members,3,,Total Loan Payments,10020
+Associate Members,2,,Total Patronage,8275
+Active Members,5,,Cash Receipts,6300
+,,,Cash Disbursements,9820
+,,,,
+MEMBER DATA CHECKS,,,,
+NCFRS registered members,3,,,
+Coconut farmers,4,,,
+Rice farmers,3,,,
+Missing contact numbers,0,,,
+Past-due installment rows,1,,,
+,,,,
+,,,,
+ACCOUNTING CONTROL,,,,
+Trial balance difference,0,,,
+"A zero difference is necessary but not sufficient. Verify source documents, cut-off, subsidiary ledgers, journal completeness and bank reconciliations.",,,,
+CONTROLLED LISTS,,,,,,,,,,,,
+Edit dropdown values only when approved.,,,,,,,,,,,,
+,,,,,,,,,,,,
+Membership Type,Membership Status,Sex,Yes / No,Transaction Type,Loan Status,Product / Service,Training Category,Payment Method,Cash / Bank Account,Receipt / Disbursement Type,Account Type,Journal Status
+Regular,Active,Male,Yes,Deposit,Current,Coco Peat,Cooperative Governance,Cash,Cash on Hand,Member Payment,Asset,Draft
+Associate,Inactive,Female,No,Withdrawal,Past Due,Coco Coir,Financial Literacy,Bank Transfer,Petty Cash,Loan Collection,Liability,Posted
+,Withdrawn,Prefer not to say,,Adjustment,Restructured,Bukid Rice,Agriculture,E-wallet,Bank - General,Product Sale,Equity,Reversed
+,Deceased,,,,Fully Paid,Trucking Services,Coconut Processing,Payroll Deduction,Bank - Savings,Service Income,Income,
+,Suspended,,,,Written Off,Lending Services,Entrepreneurship,Check,Other,Membership Fee,Expense,
+,,,,,Under Collection,Other,Other,Other,,Supplier Payment,,
+,,,,,,,,,,Operating Expense,,
+,,,,,,,,,,Loan Release,,
+,,,,,,,,,,Bank Transfer,,
+,,,,,,,,,,Other,,
+MEMBER 360° PROFILE,,,,,
+Select a Member ID in B4 to see the member's consolidated profile.,,,,,
+,,,,,
+SELECT MEMBER ID,SAMPLE-001,,,,
+,,,,,
+Full Name,,,Coconut Farmer?,,
+Membership Type,,,Rice Farmer?,,
+Membership Status,,,Farm Area (ha),,
+Date Joined,,,Farm Location,,
+Birthdate,,,Email,,
+Age,,,Emergency Contact,,
+Address,,,Emergency Contact No.,,
+Contact Number,,,,,
+NCFRS Registered?,,,,, 
+NCFRS Number,,,,,
+,,,,,
+FINANCIAL & PARTICIPATION SUMMARY,,,,,
+,,,,,
+CBU Net Balance,1200,,Loan Releases Count,1,
+Savings Net Balance,500,,Restructures Count,0,
+Total Loan Releases,10000,,Seminars Attended,1,
+Total Loan Payments,3600,,Patronage Transactions,2,
+Total Patronage,2675,,Past-Due Installments,1,
+,,,,,
+,,,,,
+QUICK ACCESS,,,,,
+"For detailed histories, filter the relevant register by Member ID. Use the same ID in Loan Releases, Loan Payments, Loan Restructures and Installment Schedule.",,,,,
+POLICY & CONTROLS,,
+Reference defaults from prior discussions only. Verify current Board-approved policy.,,
+,,
+Setting,Reference Default,Control Note
+Standard monthly interest rate,0.02,Confirm current policy and enter actual rate on each loan.
+Standard loan term (months),6,Reference default; signed loan documents control.
+Service charge rate,0.03,Reference deduction; confirm accounting treatment.
+Savings deduction rate,0.005,Reference deduction; confirm accounting treatment.
+Monthly installment penalty rate,0.01,Reference only; do not automatically assess.
+Restructure monthly interest rate,0.02,Approved restructure terms control.
+Restructure term (months),3,Reference default; enter approved term per restructure.
+Maximum restructures,2,Verify latest Board resolution.
+Promissory Note maturity/default penalty,0.03,Reference clause; trigger/base/period require review.
+Member capacity,1200,Approx. 773 current members; capacity for growth.
+MEMBER MASTER DIRECTORY,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+"Encode members first. Capacity: 1,200 records.",,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+"DEMONSTRATION DATA ONLY — all names, IDs, contact details, dates, amounts and references are fictional. Replace or clear before operational use.",,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+Member ID,Last Name,First Name,Middle Name,Suffix,Full Name,Membership Type,Membership Status,Date Joined,Birthdate,Age,Sex,Civil Status,Address / Barangay,Municipality,Province,Contact Number,Email,NCFRS Registered?,NCFRS Number,Coconut Farmer?,Rice Farmer?,Farm Area (ha),Farm Location,Emergency Contact,Emergency Contact No.,Occupation,Spouse / Next of Kin,Last Updated,Updated By,Remarks,Open Profile
+SAMPLE-001,Santos,Maria,Lourdes,,,Regular,Active,2021-03-15,1985-06-12,,Female,Married,"Sample Purok 1, Barangay Sample Norte",Dimiao,Bohol,0900-000-0001,maria.sample001@example.test,Yes,SAMPLE-NCFRS-001,Yes,No,1.25,"Sample Farm, Brgy. Sample Norte",Juan Santos,0900-000-0101,Farmer,Juan Santos,2026-11-06,Sample Encoder,FICTIONAL SAMPLE DATA ONLY,View profile
+SAMPLE-002,Reyes,Pedro,Miguel,,,Regular,Active,2022-07-01,1978-02-24,,Male,Married,"Sample Purok 2, Barangay Sample Sur",Dimiao,Bohol,0900-000-0002,pedro.sample002@example.test,No,,Yes,Yes,2,"Sample Farm, Brgy. Sample Sur",Ana Reyes,0900-000-0102,Farmer,Ana Reyes,2026-11-06,Sample Encoder,FICTIONAL SAMPLE DATA ONLY,View profile
+SAMPLE-003,Garcia,Elena,Rose,,,Associate,Active,2024-01-10,1992-09-05,,Female,Single,"Sample Sitio 3, Barangay Demo East",Dimiao,Bohol,0900-000-0003,elena.sample003@example.test,Yes,SAMPLE-NCFRS-003,No,Yes,0.75,"Sample Rice Farm, Brgy. Demo East",Rosa Garcia,0900-000-0103,Rice Farmer,Rosa Garcia,2026-11-06,Sample Encoder,FICTIONAL SAMPLE DATA ONLY,View profile
+SAMPLE-004,Dela Cruz,Antonio,Jose,,,Regular,Active,2020-11-20,1969-12-01,,Male,Married,"Sample Purok 4, Barangay Demo West",Dimiao,Bohol,0900-000-0004,antonio.sample004@example.test,No,,Yes,Yes,3.5,"Sample Farm, Brgy. Demo West",Luz Dela Cruz,0900-000-0104,Coconut and Rice Farmer,Luz Dela Cruz,2026-11-06,Sample Encoder,FICTIONAL SAMPLE DATA ONLY,View profile
+SAMPLE-005,Mendoza,Carla,Mae,,,Associate,Active,2025-05-05,1998-04-18,,Female,Single,"Sample Purok 5, Barangay Demo Central",Dimiao,Bohol,0900-000-0005,carla.sample005@example.test,Yes,SAMPLE-NCFRS-005,Yes,No,0.5,"Sample Coconut Farm, Brgy. Demo Central",Mario Mendoza,0900-000-0105,Smallholder Farmer,Mario Mendoza,2026-11-06,Sample Encoder,FICTIONAL SAMPLE DATA ONLY,View profile
+CBU AND SAVINGS LEDGER,,,,,,,,,,
+"Record each deposit, withdrawal or approved adjustment separately.",,,,,,,,,,
+"DEMONSTRATION DATA ONLY — all names, IDs, contact details, dates, amounts and references are fictional. Replace or clear before operational use.",,,,,,,,,,
+Transaction ID,Date,Member ID,Account Type,Transaction Type,Amount (PHP),OR / Reference No.,Cash / Bank Account,Processed By,Approved By,Remarks
+CBU-EX-001,2026-01-05,SAMPLE-001,CBU,Deposit,1200,S-EX-001,Cash on Hand,Sample Cashier,Sample Manager,Sample opening contribution
+SAV-EX-001,2026-01-05,SAMPLE-001,Savings,Deposit,500,S-EX-002,Cash on Hand,Sample Cashier,Sample Manager,Sample savings deposit
+CBU-EX-002,2026-01-06,SAMPLE-002,CBU,Deposit,1500,S-EX-003,Cash on Hand,Sample Cashier,Sample Manager,Sample opening contribution
+SAV-EX-002,2026-01-06,SAMPLE-002,Savings,Deposit,800,S-EX-004,Cash on Hand,Sample Cashier,Sample Manager,Sample savings deposit
+CBU-EX-003,2026-01-07,SAMPLE-003,CBU,Deposit,1200,S-EX-005,Cash on Hand,Sample Cashier,Sample Manager,Sample share capital contribution
+SAV-EX-003,2026-01-07,SAMPLE-003,Savings,Deposit,300,S-EX-006,Cash on Hand,Sample Cashier,Sample Manager,Sample savings deposit
+CBU-EX-004,2026-01-08,SAMPLE-004,CBU,Deposit,2400,S-EX-007,Cash on Hand,Sample Cashier,Sample Manager,Sample contribution
+SAV-EX-004,2026-01-08,SAMPLE-004,Savings,Deposit,1000,S-EX-008,Cash on Hand,Sample Cashier,Sample Manager,Sample savings deposit
+CBU-EX-005,2026-01-09,SAMPLE-005,CBU,Deposit,1200,S-EX-009,Cash on Hand,Sample Cashier,Sample Manager,Sample contribution
+SAV-EX-005,2026-01-09,SAMPLE-005,Savings,Deposit,250,S-EX-0010,Cash on Hand,Sample Cashier,Sample Manager,Sample savings deposit
+LOAN RELEASE REGISTER,,,,,,,,,,,,,,,,,,
+One row per loan. Enter actual approved terms; formula fields calculate scheduled figures.,,,,,,,,,,,,,,,,,,
+"DEMONSTRATION DATA ONLY — all names, IDs, contact details, dates, amounts and references are fictional. Replace or clear before operational use.",,,,,,,,,,,,,,,,,,
+Loan ID,Member ID,Date Released,Principal (PHP),Term (months),Monthly Interest Rate,Total Interest (PHP),Gross Payable (PHP),Service Charge (PHP),Savings Deduction (PHP),Net Proceeds (PHP),Monthly Amortization (PHP),First Due Date,Maturity Date,Loan Status,Purpose,Approved By,PN / Contract Ref,Remarks
+LOAN-EX-001,SAMPLE-001,2026-06-01,10000,6,0.02,1200,11200,300,50,10850,1866.6666666666667,2026-07-01,2026-12-01,Current,Farm inputs,Sample Board,PN-EX-001,FICTIONAL SAMPLE LOAN
+LOAN-EX-002,SAMPLE-002,2026-07-15,15000,6,0.02,1800,16800,450,75,16275,2800,2026-08-15,2027-01-15,Current,Rice production,Sample Board,PN-EX-002,FICTIONAL SAMPLE LOAN
+LOAN-EX-003,SAMPLE-003,2026-08-01,6000,6,0.02,720,6720,180,30,6510,1120,2026-09-01,2027-02-01,Current,Farm operating capital,Sample Board,PN-EX-003,FICTIONAL SAMPLE LOAN
+LOAN-EX-004,SAMPLE-004,2026-05-01,12000,6,0.02,1440,13440,360,60,13020,2240,2026-06-01,2026-11-01,Restructured,Farm inputs,Sample Board,PN-EX-004,FICTIONAL SAMPLE LOAN
+LOAN-EX-005,SAMPLE-005,2026-09-10,5000,6,0.02,600,5600,150,25,5425,933.33333333333337,2026-10-10,2027-03-10,Current,Coconut farm maintenance,Sample Board,PN-EX-005,FICTIONAL SAMPLE LOAN
+LOAN PAYMENT REGISTER,,,,,,,,,,,,,
+"Record each payment against its exact Loan ID; allocate principal, interest and penalty separately.",,,,,,,,,,,,,
+"DEMONSTRATION DATA ONLY — all names, IDs, contact details, dates, amounts and references are fictional. Replace or clear before operational use.",,,,,,,,,,,,,
+Payment ID,Payment Date,Loan ID,Member ID,Principal Paid (PHP),Interest Paid (PHP),Penalty Paid (PHP),Other Charges (PHP),Total Received (PHP),OR / Receipt No.,Payment Method,Received By,Posted By,Remarks
+PAY-EX-001,2026-07-01,LOAN-EX-001,SAMPLE-001,1600,200,0,0,1800,OR-EX-001,Cash,Sample Cashier,Sample Bookkeeper,Sample installment
+PAY-EX-002,2026-08-01,LOAN-EX-001,SAMPLE-001,1600,200,0,0,1800,OR-EX-002,Cash,Sample Cashier,Sample Bookkeeper,Sample installment
+PAY-EX-003,2026-08-15,LOAN-EX-002,SAMPLE-002,2400,300,0,0,2700,OR-EX-003,Cash,Sample Cashier,Sample Bookkeeper,Sample installment
+PAY-EX-004,2026-09-01,LOAN-EX-003,SAMPLE-003,960,120,0,0,1080,OR-EX-004,Cash,Sample Cashier,Sample Bookkeeper,Sample installment
+PAY-EX-005,2026-09-01,LOAN-EX-004,SAMPLE-004,1500,240,0,0,1740,OR-EX-005,Cash,Sample Cashier,Sample Bookkeeper,Sample installment before restructure
+PAY-EX-006,2026-10-10,LOAN-EX-005,SAMPLE-005,800,100,0,0,900,OR-EX-006,Cash,Sample Cashier,Sample Bookkeeper,Sample installment
+LOAN RESTRUCTURE REGISTER,,,,,,,,,,,,,
+Preserve original history. Each approved restructure is a separate record.,,,,,,,,,,,,,
+"DEMONSTRATION DATA ONLY — all names, IDs, contact details, dates, amounts and references are fictional. Replace or clear before operational use.",,,,,,,,,,,,,
+Restructure ID,Loan ID,Member ID,Date Approved,Restructure No.,Balance Before (PHP),New Balance (PHP),New Term (months),Monthly Interest Rate,New Monthly Amortization,New First Due Date,Board Resolution Ref,Approved By,Remarks
+REST-EX-001,LOAN-EX-004,SAMPLE-004,2026-09-20,1,10500,10500,3,0.02,3710,2026-10-20,BR-EX-001,Sample Board,Illustrative restructure record only
+INSTALLMENT SCHEDULE & PAST-DUE MONITOR,,,,,,,,,,,,,,
+Enter one row per installment due and allocate payments. Penalty must be reviewed by Loan Officer.,,,,,,,,,,,,,,
+"DEMONSTRATION DATA ONLY — all names, IDs, contact details, dates, amounts and references are fictional. Replace or clear before operational use.",,,,,,,,,,,,,,
+Schedule ID,Loan ID,Member ID,Installment No.,Due Date,Scheduled Amount (PHP),Principal Due (PHP),Interest Due (PHP),Amount Paid / Allocated (PHP),Unpaid Due (PHP),Days Past Due,Penalty Assessed (PHP),Collection Status,Last Follow-up,Follow-up Notes
+SCH-EX-001,LOAN-EX-001,SAMPLE-001,1,2026-07-01,1800,1600,200,1800,0,,0,Paid,,Sample installment fully paid
+SCH-EX-002,LOAN-EX-001,SAMPLE-001,2,2026-08-01,1800,1600,200,1800,0,,0,Paid,,Sample installment fully paid
+SCH-EX-003,LOAN-EX-001,SAMPLE-001,3,2026-09-01,1800,1600,200,0,1800,113,0,Past Due,2026-11-03,Sample past-due installment; collection status formula updates
+SCH-EX-004,LOAN-EX-002,SAMPLE-002,1,2026-08-15,2700,2400,300,2700,0,,0,Paid,,Sample installment fully paid
+SCH-EX-005,LOAN-EX-003,SAMPLE-003,1,2026-09-01,1080,960,120,1080,0,,0,Paid,,Sample installment fully paid
+SCH-EX-006,LOAN-EX-004,SAMPLE-004,1,2026-10-20,3570,3500,70,0,3570,64,0,2026-11-03,Follow up sample account,
+SCH-EX-007,LOAN-EX-005,SAMPLE-005,1,2026-10-10,900,800,100,900,0,,0,Paid,,Sample installment fully paid
+"PRODUCTS, SERVICES & MEMBER PATRONAGE",,,,,,,,,,,,
+Record every member purchase or service transaction.,,,,,,,,,,,,
+"DEMONSTRATION DATA ONLY — all names, IDs, contact details, dates, amounts and references are fictional. Replace or clear before operational use.",,,,,,,,,,,,
+Transaction ID,Date,Member ID,Product / Service,Description,Quantity,Unit,Unit Price (PHP),Total Amount (PHP),Payment Status,OR / Invoice No.,Recorded By,Remarks
+PAT-EX-001,2026-06-05,SAMPLE-001,Bukid Rice,Member purchase,25,kg,47,1175,Paid,INV-EX-001,Sample Sales Clerk,Sample transaction
+PAT-EX-002,2026-07-10,SAMPLE-002,Trucking Services,Hauling of farm produce,1,trip,1800,1800,Paid,INV-EX-002,Sample Sales Clerk,Sample transaction
+PAT-EX-003,2026-08-12,SAMPLE-003,Coco Peat,Warehouse pickup,5,sacks,150,750,Paid,INV-EX-003,Sample Sales Clerk,Sample transaction
+PAT-EX-004,2026-09-03,SAMPLE-004,Bukid Rice,Member purchase,50,kg,47,2350,Paid,INV-EX-004,Sample Sales Clerk,Sample transaction
+PAT-EX-005,2026-10-05,SAMPLE-005,Coco Coir,Warehouse pickup,10,sacks,70,700,Partially Paid,INV-EX-005,Sample Sales Clerk,Sample transaction
+PAT-EX-006,2026-10-20,SAMPLE-001,Trucking Services,Hauling service,1,trip,1500,1500,Paid,INV-EX-006,Sample Sales Clerk,Sample transaction
+SEMINARS & TRAININGS,,,,,,,,,,,
+One row per member attendance per training.,,,,,,,,,,,
+"DEMONSTRATION DATA ONLY — all names, IDs, contact details, dates, amounts and references are fictional. Replace or clear before operational use.",,,,,,,,,,,
+Attendance ID,Member ID,Training Title,Date From,Date To,Venue / Platform,Organizer,Training Category,Hours / Days,Certificate Issued?,Certificate Ref,Remarks
+SEM-EX-001,SAMPLE-001,Basic Cooperative Governance,2026-03-10,2026-03-10,"Dimiao, Bohol",DiCoPro MPC,Cooperative Governance,8,Yes,CERT-EX-001,Sample attendance
+SEM-EX-002,SAMPLE-002,Financial Literacy for Farmers,2026-04-15,2026-04-15,"Dimiao, Bohol",DiCoPro MPC,Financial Literacy,6,Yes,CERT-EX-002,Sample attendance
+SEM-EX-003,SAMPLE-003,Rice Production Training,2026-05-20,2026-05-21,"Dimiao, Bohol",Sample Agriculture Office,Agriculture,16,Yes,CERT-EX-003,Sample attendance
+SEM-EX-004,SAMPLE-004,Coconut Processing Orientation,2026-06-18,2026-06-18,"Dimiao, Bohol",DiCoPro MPC,Coconut Processing,8,No,,Sample attendance
+SEM-EX-005,SAMPLE-005,Entrepreneurship Seminar,2026-07-22,2026-07-22,"Dimiao, Bohol",Sample Training Partner,Entrepreneurship,6,Yes,CERT-EX-005,Sample attendance
+MEMBER ACTIVITIES & PARTICIPATION,,,,,,,,
+"Assemblies, committees, volunteer work, governance participation and other activities.",,,,,,,,
+"DEMONSTRATION DATA ONLY — all names, IDs, contact details, dates, amounts and references are fictional. Replace or clear before operational use.",,,,,,,,
+Record ID,Date,Member ID,Activity / Committee,Role / Participation,Hours / Quantity,Organizer / Unit,Evidence Ref,Remarks
+ACT-EX-001,2026-02-15,SAMPLE-001,Annual General Assembly,Attendee,4,DiCoPro MPC,ACT-REF-001,Sample activity
+ACT-EX-002,2026-03-20,SAMPLE-002,Farmers' Consultation,Participant,2,DiCoPro MPC,ACT-REF-002,Sample activity
+ACT-EX-003,2026-04-12,SAMPLE-003,Community Clean-up,Volunteer,3,DiCoPro MPC,ACT-REF-003,Sample activity
+ACT-EX-004,2026-05-08,SAMPLE-004,Membership Committee,Committee Member,2,DiCoPro MPC,ACT-REF-004,Sample activity
+ACT-EX-005,2026-06-14,SAMPLE-005,Annual General Assembly,Attendee,4,DiCoPro MPC,ACT-REF-005,Sample activity
+CHART OF ACCOUNTS,,,,,
+Starter list only; accountant/bookkeeper must approve codes and classifications.,,,,,
+,,,,,
+Account Code,Account Title,Account Type,Normal Balance,Active?,Notes
+1010,Cash on Hand,Asset,Debit,Yes,Cash held by cashier.
+1020,Petty Cash Fund,Asset,Debit,Yes,If adopted.
+1030,Bank - General,Asset,Debit,Yes,Use separate code per bank account.
+1040,Bank - Savings,Asset,Debit,Yes,
+1100,Loans Receivable - Members,Asset,Debit,Yes,Subsidiary ledger by Loan ID.
+2010,Accounts Payable,Liability,Credit,Yes,
+2020,Members' Savings Deposits,Liability,Credit,Yes,Confirm accounting classification.
+2030,Other Liabilities,Liability,Credit,Yes,
+3010,Members' Share Capital,Equity,Credit,Yes,Confirm cooperative capital accounting.
+3020,Reserves / Undivided Surplus,Equity,Credit,Yes,
+4010,Product Sales,Income,Credit,Yes,"Rice, Coco Peat, Coco Coir and others."
+4020,Service Income,Income,Credit,Yes,Trucking and other services.
+4030,Interest Income - Loans,Income,Credit,Yes,
+4040,Other Operating Income,Income,Credit,Yes,
+5010,Cost of Goods Sold,Expense,Debit,Yes,
+6010,Salaries and Benefits,Expense,Debit,Yes,
+6020,Transportation / Fuel,Expense,Debit,Yes,
+6030,Utilities,Expense,Debit,Yes,
+6040,Office / Administrative Expenses,Expense,Debit,Yes,
+6050,Training and Meetings,Expense,Debit,Yes,
+6060,Repairs and Maintenance,Expense,Debit,Yes,
+6090,Other Operating Expenses,Expense,Debit,Yes,
+CASH RECEIPTS REGISTER,,,,,,,,,,,,,
+Record receipts with official receipt number and account coding; also record the journal entry.,,,,,,,,,,,,,
+"DEMONSTRATION DATA ONLY — all names, IDs, contact details, dates, amounts and references are fictional. Replace or clear before operational use.",,,,,,,,,,,,,
+Receipt ID,Date,OR No.,Payer Member ID,Payer Name,Receipt Type,Description,Cash / Bank Account,Amount (PHP),Credit Account Code,Received By,Deposited?,Deposit Slip Ref,Remarks
+CR-EX-001,2026-01-05,OR-EX-101,SAMPLE-001,Maria Lourdes Santos,Member Payment,Sample CBU receipt,Cash on Hand,1200,3010,Sample Cashier,Yes,DEP-EX-001,Sample only
+CR-EX-002,2026-01-06,OR-EX-102,SAMPLE-002,Pedro Miguel Reyes,Member Payment,Sample CBU receipt,Cash on Hand,1500,3010,Sample Cashier,Yes,DEP-EX-001,Sample only
+CR-EX-003,2026-07-01,OR-EX-103,SAMPLE-001,Maria Lourdes Santos,Loan Collection,Sample loan collection,Cash on Hand,1800,1100,Sample Cashier,Yes,DEP-EX-002,Sample only
+CR-EX-004,2026-07-10,OR-EX-104,SAMPLE-002,Pedro Miguel Reyes,Service Income,Sample trucking payment,Cash on Hand,1800,4020,Sample Cashier,Yes,DEP-EX-002,Sample only
+CASH DISBURSEMENTS REGISTER,,,,,,,,,,,,,,
+"Record every payment with voucher, payee, purpose, approval and account coding.",,,,,,,,,,,,,,
+"DEMONSTRATION DATA ONLY — all names, IDs, contact details, dates, amounts and references are fictional. Replace or clear before operational use.",,,,,,,,,,,,,,
+Disbursement ID,Date,CV No.,Payee / Supplier,Member ID (if applicable),Disbursement Type,Purpose / Description,Cash / Bank Account,Amount (PHP),Debit Account Code,Prepared By,Approved By,Paid By,Supporting Doc Ref,Remarks
+CD-EX-001,2026-01-12,CV-EX-001,Sample Office Supplies Vendor,,Supplier Payment,Sample office supplies,Cash on Hand,120,6040,Sample Bookkeeper,Sample Manager,Sample Cashier,BILL-EX-001,Sample only
+CD-EX-002,2026-06-01,CV-EX-002,Sample Loan Borrower,SAMPLE-001,Loan Release,Sample loan proceeds,Bank - General,9700,1100,Sample Bookkeeper,Sample Manager,Sample Cashier,PN-EX-001,Sample only
+BANK DEPOSITS & TRANSFERS,,,,,,,,,,
+Track deposits and transfers. Inter-account transfers are not income or expense.,,,,,,,,,,
+"DEMONSTRATION DATA ONLY — all names, IDs, contact details, dates, amounts and references are fictional. Replace or clear before operational use.",,,,,,,,,,
+Transaction ID,Date,Transaction Type,From Account,To Account,Amount (PHP),Bank / Branch,Slip / Reference No.,Prepared By,Verified By,Remarks
+BANK-EX-001,2026-01-07,Cash Deposit,Cash on Hand,Bank - General,2700,Sample Bank,DEP-EX-001,Sample Cashier,Sample Bookkeeper,Illustrative deposit only
+BANK-EX-002,2026-07-02,Cash Deposit,Cash on Hand,Bank - General,1800,Sample Bank,DEP-EX-002,Sample Cashier,Sample Bookkeeper,Illustrative deposit only
+GENERAL JOURNAL,,,,,,,,,,,,,
+One line per account per journal entry. Only Posted lines feed the Trial Balance.,,,,,,,,,,,,,
+"DEMONSTRATION DATA ONLY — all names, IDs, contact details, dates, amounts and references are fictional. Replace or clear before operational use.",,,,,,,,,,,,,
+Journal ID,Date,Line No.,Account Code,Account Title,Description,Member ID,Loan ID,Debit (PHP),Credit (PHP),Source Ref,Prepared By,Reviewed / Approved By,Status
+JV-EX-001,2026-01-05,1,1010,,Sample CBU receipt,SAMPLE-001,,1200,0,OR-EX-101,Sample Bookkeeper,Sample Manager,Posted
+JV-EX-001,2026-01-05,2,3010,,Sample CBU receipt,SAMPLE-001,,0,1200,OR-EX-101,Sample Bookkeeper,Sample Manager,Posted
+JV-EX-002,2026-06-01,1,1100,,Sample loan release,SAMPLE-001,LOAN-EX-001,10000,0,PN-EX-001,Sample Bookkeeper,Sample Manager,Posted
+JV-EX-002,2026-06-01,2,1030,,Sample loan release,SAMPLE-001,LOAN-EX-001,0,10000,PN-EX-001,Sample Bookkeeper,Sample Manager,Posted
+JV-EX-003,2026-07-01,1,1010,,Sample loan payment principal,SAMPLE-001,LOAN-EX-001,1600,0,OR-EX-001,Sample Bookkeeper,Sample Manager,Posted
+JV-EX-003,2026-07-01,2,1100,,Sample loan payment principal,SAMPLE-001,LOAN-EX-001,0,1600,OR-EX-001,Sample Bookkeeper,Sample Manager,Posted
+JV-EX-004,2026-07-01,1,1010,,Sample loan interest collection,SAMPLE-001,LOAN-EX-001,200,0,OR-EX-001,Sample Bookkeeper,Sample Manager,Posted
+JV-EX-004,2026-07-01,2,4030,,Sample loan interest collection,SAMPLE-001,LOAN-EX-001,0,200,OR-EX-001,Sample Bookkeeper,Sample Manager,Posted
+JV-EX-005,2026-01-12,1,6040,,Sample office supplies expense,,,120,0,CV-EX-001,Sample Bookkeeper,Sample Manager,Posted
+JV-EX-005,2026-01-12,2,1010,,Sample office supplies expense,,,0,120,CV-EX-001,Sample Bookkeeper,Sample Manager,Posted
+CASH AND BANK POSITION,,,,
+Enter verified opening balances. This is not a bank reconciliation.,,,,
+,,,,
+Cash / Bank Account,Opening Balance,Receipts,Disbursements,Calculated Balance
+Cash on Hand,0,6300,120,6180
+Petty Cash,0,0,0,0
+Bank - General,0,0,9700,-9700
+Bank - Savings,0,0,0,0
+Other,0,0,0,0
+,,,,
+,,,,
+CONTROL,Reconcile each bank account to its bank statement and cash on hand to a physical count.,,,
+TRIAL BALANCE,,,,,
+Summary of posted journal lines. Check total debits equal total credits.,,,,,
+,,,,,
+Account Code,Account Title,Account Type,Total Debits,Total Credits,Net Debit Less Credit
+1010,Cash on Hand,Asset,3000,120,2880
+1020,Petty Cash Fund,Asset,0,0,0
+1030,Bank - General,Asset,0,10000,-10000
+1040,Bank - Savings,Asset,0,0,0
+1100,Loans Receivable - Members,Asset,10000,1600,8400
+2010,Accounts Payable,Liability,0,0,0
+2020,Members' Savings Deposits,Liability,0,0,0
+2030,Other Liabilities,Liability,0,0,0
+3010,Members' Share Capital,Equity,0,1200,-1200
+3020,Reserves / Undivided Surplus,Equity,0,0,0
+4010,Product Sales,Income,0,0,0
+4020,Service Income,Income,0,0,0
+4030,Interest Income - Loans,Income,0,200,-200
+4040,Other Operating Income,Income,0,0,0
+5010,Cost of Goods Sold,Expense,0,0,0
+6010,Salaries and Benefits,Expense,0,0,0
+6020,Transportation / Fuel,Expense,0,0,0
+6030,Utilities,Expense,0,0,0
+6040,Office / Administrative Expenses,Expense,120,0,120
+6050,Training and Meetings,Expense,0,0,0
+6060,Repairs and Maintenance,Expense,0,0,0
+6090,Other Operating Expenses,Expense,0,0,0
+TOTAL,,,13120,13120,0
+FINANCIAL SUMMARY,,,
+Management indicators; not audited financial statements.,,,
+,,,
+Indicator,Amount (PHP),,Control
+Posted Journal Debits,13120,,Accounting safeguard
+Posted Journal Credits,13120,,"Do not prepare official financial statements solely from this summary. Confirm adjusting entries, accruals, inventory, depreciation, subsidiary ledgers, completeness and applicable cooperative accounting requirements."
+Trial Balance Difference,0,,
+Cash Receipts Register,6300,,
+Cash Disbursements Register,9820,,
+Loan Releases,48000,,
+Loan Collections,10020,,
+Member Patronage,8275,,
