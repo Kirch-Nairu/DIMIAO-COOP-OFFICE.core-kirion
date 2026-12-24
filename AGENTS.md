@@ -29,8 +29,8 @@ DiCoPro MPC is a **standalone, per-cooperative / per-branch installable** LAN we
 
 - **DEFAULT BRANCH:** `main`
 - **CURRENT ACCEPTED BRANCH:** `main`
-- **CURRENT ACCEPTED SHA:** `c276b6d9547cc1e4da6c107112498372b247da90`
-- **CURRENT PHASE:** DiCoPro MPC v1 Core System Accepted on `main` → Live Browser Runtime UAT & Pre-Deployment Office Readiness
+- **CURRENT ACCEPTED SHA:** `774c3caf3218fff18d0b536607862bdadcb9a6f7`
+- **CURRENT PHASE:** DiCoPro MPC v1 Core + Cooperative Office UX Overhaul Accepted on `main` → Ready for Office Pilot & Deployment
 
 ## Architecture invariants
 
@@ -65,9 +65,9 @@ All agents and writers MUST preserve these invariants unless Engineer Kirch expl
 
 ## Validation expectations
 
-- Authoritative local verification commands (all verified `exit 0` on `main@c276b6d9547cc1e4da6c107112498372b247da90`):
+- Authoritative local verification commands (all verified `exit 0` on `main@774c3caf3218fff18d0b536607862bdadcb9a6f7`):
   - `dotnet build DiCoPro.sln --no-incremental -v minimal` (0 warnings, 0 errors, `net10.0`)
-  - `dotnet test DiCoPro.sln --no-build --verbosity normal` (6 ArchitectureTests + 9 UnitTests + 20 native PostgreSQL 16 IntegrationTests)
+  - `dotnet test DiCoPro.sln --no-build --verbosity normal` (6 ArchitectureTests + 9 UnitTests + 21 native PostgreSQL 16 IntegrationTests)
   - `npm --prefix web run lint` + `npm --prefix web run typecheck` + `npm --prefix web run build`
   - Actual rendered PDF byte inspection (`UglyToad.PdfPig`) for receipt/voucher/schedule changes
   - Browser runtime verification for UI/workflow changes
@@ -86,6 +86,7 @@ All agents and writers MUST preserve these invariants unless Engineer Kirch expl
 - **SSOT:** [.forge/SSOT_CURRENT.md](.forge/SSOT_CURRENT.md)
 - **AUTHORITY:** [.forge/AUTHORITY.md](.forge/AUTHORITY.md)
 - **ARCHITECTURE:** [.forge/ARCHITECTURE.md](.forge/ARCHITECTURE.md)
+- **FRONTEND ARCHITECTURE:** [.forge/FRONTEND_ARCHITECTURE.md](.forge/FRONTEND_ARCHITECTURE.md)
 - **ENGINEERING PLAN:** [.forge/ENGINEERING_PLAN.md](.forge/ENGINEERING_PLAN.md)
 - **GOVERNANCE:** [.forge/GOVERNANCE.md](.forge/GOVERNANCE.md)
 - **DECISIONS (ADRs):** [.forge/decisions/](.forge/decisions/)

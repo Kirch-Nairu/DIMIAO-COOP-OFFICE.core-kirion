@@ -28,3 +28,12 @@ Append material engineering events; do not use this as the current-state SSOT.
 - **EVIDENCE:** `TESTED` (`exit 0`: `dotnet build --no-incremental` 0 warnings/errors, 6/6 Arch, 9/9 Unit, 20/20 native PG16 Integration, `web` lint/typecheck/build) + `CODE_INSPECTED` (dual independent `PASS`).
 - **DECISION / OUTCOME:** **`ACCEPTED`** and promoted to `main`.
 - **FOLLOW-UP:** Boot local seeded `DiCoPro.Host` + PostgreSQL 16 for live browser UAT & UI inspection.
+
+## 2026-12-25 — Cooperative Office UX Overhaul (`W-004` + `W-005`), Live Multi-Role Browser UAT & Promotion to `main`
+
+- **ROLE:** Maintainer (`GLOBAL_SUPERVISED` / `L1_SUPERVISED`) + Independent Frozen-SHA Reviewer + Live Browser UAT
+- **CANDIDATE/AUTHORITY SHA:** `feat/cooperative-ux-overhaul@6a50e20303d4a3826b6eb001e913b0c5ee1c8357` -> merged into `main@774c3caf3218fff18d0b536607862bdadcb9a6f7`
+- **EVENT:** Audited initial UI, locked approved `.forge/FRONTEND_ARCHITECTURE.md`, executed `W-004` (`051a2750`, full 12-screen deep-navy `#1E3A5F` sidebar cooperative workspace + Member 360° & Loan Detail drawers + offline QR MFA + 2 read-only RBAC endpoints `GET /api/v1/platform/users` & `GET /api/v1/treasury/transactions`) and `W-005` (`6a50e203`, instant Sign-In/Sign-Out TanStack Query observer fix, Migration Dry-Run DTO alignment, Bookkeeper/SalesClerk/AuditOversight RBAC gating). Independently verified `PASS`, 36/36 xUnit tests on native PG16, and live multi-role browser UAT at `http://127.0.0.1:5080`. Under explicit Engineer Kirch authorization, promoted via `--no-ff` to `main@774c3caf3218fff18d0b536607862bdadcb9a6f7`, persisted `.forge/FRONTEND_ARCHITECTURE.md` & `ACCEPTANCE_REPORT_v1_ux.md`, and published operator `README.md`.
+- **EVIDENCE:** `TESTED` (`exit 0`: `web` lint/typecheck/build, `dotnet build --no-incremental`, 36/36 xUnit tests incl. 21 native PG16 integration) + `CODE_INSPECTED` (independent `PASS`, Semantic Naming `PASS`) + `RUNTIME_OBSERVED` (live multi-role browser UAT, zero 403s, zero console errors).
+- **DECISION / OUTCOME:** **`ACCEPTED`** and promoted to `main`; DiCoPro MPC v1 ready for office pilot & deployment.
+- **FOLLOW-UP:** Push `main` to private remote when ready and execute target Windows PC installation + real 10–20 member pilot rehearsal.
