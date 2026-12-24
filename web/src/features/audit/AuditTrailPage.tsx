@@ -2,8 +2,8 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Lock, ScrollText } from 'lucide-react';
 import { apiRequest } from '../../shared/apiClient';
-import { EmptyState, StatusBadge } from '../../shared/components';
-import { formatRoleLabel } from '../../shared/coopLabels';
+import { EmptyState, NoticeBanner, StatusBadge } from '../../shared/components';
+import { formatRoleLabel, hasRole, ROLES } from '../../shared/coopLabels';
 
 interface AuditEvent {
   id: string;
@@ -28,8 +28,10 @@ interface PiiAccessLog {
   reason: string;
 }
 
-export function AuditTrailPage() {
+export function AuditTrailPage({ userRole }: { userRole: string }) {
   const [tab, setTab] = useState<'events' | 'pii'>('events');
+  const canViewPiiLog = hasRole(userRole, [ROLES.BranchHead, ROLES.AuditOversight, ROLES.SystemAdmin]);
+  const activeTab = canViewPiiLog ? tab : 'events';
 
   const eventsQuery = useQuery({
     queryKey: ['audit-events-full'],
@@ -39,6 +41,7 @@ export function AuditTrailPage() {
   const piiQuery = useQuery({
     queryKey: ['audit-pii-logs'],
     queryFn: () => apiRequest<PiiAccessLog[]>('/api/v1/audit/pii-access?limit=100'),
+    enabled: canViewPiiLog,
   });
 
   return (
@@ -55,27 +58,36 @@ export function AuditTrailPage() {
           type="button"
           onClick={() => setTab('events')}
           className={`inline-flex items-center gap-1.5 rounded px-3.5 py-2 text-xs font-semibold ${
-            tab === 'events' ? 'bg-[#1E3A5F] text-white' : 'text-[#596375] hover:bg-white'
+            activeTab === 'events' ? 'bg-[#1E3A5F] text-white' : 'text-[#596375] hover:bg-white'
           }`}
         >
           <ScrollText className="h-3.5 w-3.5" />
           Operational Audit Events ({(eventsQuery.data ?? []).length})
         </button>
-        <button
-          type="button"
-          onClick={() => setTab('pii')}
-          className={`inline-flex items-center gap-1.5 rounded px-3.5 py-2 text-xs font-semibold ${
-            tab === 'pii' ? 'bg-[#1E3A5F] text-white' : 'text-[#596375] hover:bg-white'
-          }`}
-        >
-          <Lock className="h-3.5 w-3.5" />
-          RA 10173 PII Access Log ({(piiQuery.data ?? []).length})
-        </button>
+        {canViewPiiLog ? (
+          <button
+            type="button"
+            onClick={() => setTab('pii')}
+            className={`inline-flex items-center gap-1.5 rounded px-3.5 py-2 text-xs font-semibold ${
+              activeTab === 'pii' ? 'bg-[#1E3A5F] text-white' : 'text-[#596375] hover:bg-white'
+            }`}
+          >
+            <Lock className="h-3.5 w-3.5" />
+            RA 10173 PII Access Log ({(piiQuery.data ?? []).length})
+          </button>
+        ) : null}
       </div>
 
-      {tab === 'events' ? (
+      {activeTab === 'events' ? (
         <section className="rounded-lg border border-[#E2E5E9] bg-white p-5">
-          {(eventsQuery.data ?? []).length === 0 ? (
+          {eventsQuery.isError ? (
+            <NoticeBanner
+              tone="error"
+              message={eventsQuery.error instanceof Error ? eventsQuery.error.message : 'Unable to load operational audit events.'}
+            />
+          ) : eventsQuery.isPending ? (
+            <p className="text-xs text-[#596375]">Loading operational audit events...</p>
+          ) : (eventsQuery.data ?? []).length === 0 ? (
             <EmptyState title="No audit events yet" description="System and operational events will appear here automatically." />
           ) : (
             <div className="overflow-x-auto">
@@ -113,7 +125,14 @@ export function AuditTrailPage() {
         </section>
       ) : (
         <section className="rounded-lg border border-[#E2E5E9] bg-white p-5">
-          {(piiQuery.data ?? []).length === 0 ? (
+          {piiQuery.isError ? (
+            <NoticeBanner
+              tone="error"
+              message={piiQuery.error instanceof Error ? piiQuery.error.message : 'Unable to load RA 10173 PII access log.'}
+            />
+          ) : piiQuery.isPending ? (
+            <p className="text-xs text-[#596375]">Loading RA 10173 PII access log...</p>
+          ) : (piiQuery.data ?? []).length === 0 ? (
             <EmptyState
               title="No RA 10173 PII reveals or PDF exports recorded"
               description="Whenever authorized staff reveal masked member PII or generate a Member SOA / Loan Disclosure PDF, it is logged here."

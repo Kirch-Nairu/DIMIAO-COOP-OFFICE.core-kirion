@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import {
@@ -99,10 +100,30 @@ interface AuditEvent {
   summary: string;
 }
 
+function KpiCardContainer({
+  to,
+  className,
+  children,
+}: {
+  to?: string;
+  className: string;
+  children: ReactNode;
+}) {
+  if (to) {
+    return (
+      <Link to={to} className={`group block ${className}`}>
+        {children}
+      </Link>
+    );
+  }
+  return <div className={className}>{children}</div>;
+}
+
 export function DashboardPage({ userRole, office }: { userRole: string; office?: OfficeProfile }) {
   const canViewFinance = hasRole(userRole, [ROLES.Bookkeeper, ROLES.BranchHead, ROLES.AuditOversight, ROLES.SystemAdmin]);
   const canViewLending = hasRole(userRole, [ROLES.LoanOfficer, ROLES.Cashier, ROLES.Bookkeeper, ROLES.BranchHead, ROLES.AuditOversight, ROLES.SystemAdmin]);
   const canViewCapital = hasRole(userRole, [ROLES.Cashier, ROLES.Bookkeeper, ROLES.BranchHead, ROLES.AuditOversight, ROLES.SystemAdmin]);
+  const canViewTreasury = hasRole(userRole, [ROLES.Cashier, ROLES.Bookkeeper, ROLES.BranchHead, ROLES.AuditOversight, ROLES.SystemAdmin]);
   const canViewCommercial = hasRole(userRole, [ROLES.SalesClerk, ROLES.Cashier, ROLES.Bookkeeper, ROLES.BranchHead, ROLES.AuditOversight, ROLES.SystemAdmin]);
   const canViewPolicies = hasRole(userRole, [ROLES.BranchHead, ROLES.Bookkeeper, ROLES.AuditOversight, ROLES.SystemAdmin]);
   const canViewAudit = hasRole(userRole, [ROLES.BranchHead, ROLES.Bookkeeper, ROLES.AuditOversight, ROLES.SystemAdmin]);
@@ -115,6 +136,7 @@ export function DashboardPage({ userRole, office }: { userRole: string; office?:
   const accountsQuery = useQuery({
     queryKey: ['dash-treasury-accounts'],
     queryFn: () => apiRequest<CashBankAccount[]>('/api/v1/treasury/accounts'),
+    enabled: canViewTreasury,
   });
 
   const parityQuery = useQuery({
@@ -283,7 +305,10 @@ export function DashboardPage({ userRole, office }: { userRole: string; office?:
 
       {/* 6 Management KPI Cards */}
       <section className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-3">
-        <Link to="/members" className="group rounded-lg border border-[#E2E5E9] bg-white p-4 transition hover:border-[#1E3A5F]">
+        <KpiCardContainer
+          to="/members"
+          className="rounded-lg border border-[#E2E5E9] bg-white p-4 transition hover:border-[#1E3A5F]"
+        >
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-[#596375]">Cooperative Members</span>
             <Users className="h-4 w-4 text-[#1E3A5F]" />
@@ -295,59 +320,82 @@ export function DashboardPage({ userRole, office }: { userRole: string; office?:
           <p className="mt-1 text-[11px] text-[#596375]">
             {regularCount} Regular · {associateCount} Associate · {ncfrsCount} NCFRS · {coconutCount} Coco · {riceCount} Rice
           </p>
-        </Link>
+        </KpiCardContainer>
 
-        <Link to="/treasury" className="group rounded-lg border border-[#E2E5E9] bg-white p-4 transition hover:border-[#1E3A5F]">
+        <KpiCardContainer
+          to={canViewTreasury ? '/treasury' : undefined}
+          className={`rounded-lg border border-[#E2E5E9] bg-white p-4 ${canViewTreasury ? 'transition hover:border-[#1E3A5F]' : ''}`}
+        >
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-[#596375]">Cash &amp; Bank Position</span>
             <Landmark className="h-4 w-4 text-[#1E3A5F]" />
           </div>
-          <p className="mt-2 text-xl font-bold text-[#1E3A5F] tabular-nums">{formatPhp(treasuryTotal)}</p>
-          <p className="mt-1 text-[11px] text-[#596375] tabular-nums">
-            Cash {formatPhp(cashTotal)} · Bank {formatPhp(bankTotal)}
+          <p className={`mt-2 text-xl font-bold tabular-nums ${canViewTreasury ? 'text-[#1E3A5F]' : 'text-[#596375]'}`}>
+            {canViewTreasury ? formatPhp(treasuryTotal) : 'Restricted'}
           </p>
-        </Link>
+          <p className="mt-1 text-[11px] text-[#596375] tabular-nums">
+            {canViewTreasury
+              ? `Cash ${formatPhp(cashTotal)} · Bank ${formatPhp(bankTotal)}`
+              : 'Requires Cashier, Bookkeeper, or Branch Head role'}
+          </p>
+        </KpiCardContainer>
 
-        <Link to="/capital" className="group rounded-lg border border-[#E2E5E9] bg-white p-4 transition hover:border-[#1E3A5F]">
+        <KpiCardContainer
+          to={canViewCapital ? '/capital' : undefined}
+          className={`rounded-lg border border-[#E2E5E9] bg-white p-4 ${canViewCapital ? 'transition hover:border-[#1E3A5F]' : ''}`}
+        >
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-[#596375]">Member Share Capital &amp; Savings</span>
             <PiggyBank className="h-4 w-4 text-[#1E3A5F]" />
           </div>
-          <p className="mt-2 text-xl font-bold text-[#1E3A5F] tabular-nums">
-            {canViewFinance ? (parityQuery.isPending ? 'Loading...' : formatPhp(capitalTotal)) : 'Counter View'}
+          <p className={`mt-2 text-xl font-bold tabular-nums ${canViewCapital ? 'text-[#1E3A5F]' : 'text-[#596375]'}`}>
+            {canViewFinance
+              ? (parityQuery.isPending ? 'Loading...' : formatPhp(capitalTotal))
+              : canViewCapital
+                ? 'Counter View'
+                : 'Restricted'}
           </p>
           <p className="mt-1 text-[11px] text-[#596375] tabular-nums">
             {canViewFinance
               ? `CBU ${formatPhp(cbuBalance)} · Savings ${formatPhp(savingsBalance)}`
-              : 'Open CBU & Savings to check individual member ledgers'}
+              : canViewCapital
+                ? 'Open CBU & Savings to check individual member ledgers'
+                : 'Requires Capital & Deposits role'}
           </p>
-        </Link>
+        </KpiCardContainer>
 
-        <Link to="/lending" className="group rounded-lg border border-[#E2E5E9] bg-white p-4 transition hover:border-[#1E3A5F]">
+        <KpiCardContainer
+          to={canViewLending ? '/lending' : undefined}
+          className={`rounded-lg border border-[#E2E5E9] bg-white p-4 ${canViewLending ? 'transition hover:border-[#1E3A5F]' : ''}`}
+        >
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-[#596375]">Active Loan Portfolio</span>
             <Briefcase className="h-4 w-4 text-[#1E3A5F]" />
           </div>
-          <p className="mt-2 text-xl font-bold text-[#1E3A5F] tabular-nums">
+          <p className={`mt-2 text-xl font-bold tabular-nums ${canViewLending ? 'text-[#1E3A5F]' : 'text-[#596375]'}`}>
             {canViewLending ? formatPhp(activeLoanPrincipal) : 'Restricted'}
           </p>
           <p className="mt-1 text-[11px] text-[#596375]">
             {canViewLending ? `${activeLoans.length} active loans · ${appliedLoansCount + approvedLoansCount} in pipeline` : 'Loan portfolio requires Lending role'}
           </p>
-        </Link>
+        </KpiCardContainer>
 
-        <Link
-          to="/lending"
-          className={`group rounded-lg border bg-white p-4 transition ${
-            pastDueRows.length > 0 ? 'border-rose-300 bg-rose-50/30 hover:border-rose-500' : 'border-[#E2E5E9] hover:border-[#1E3A5F]'
+        <KpiCardContainer
+          to={canViewLending ? '/lending' : undefined}
+          className={`rounded-lg border bg-white p-4 ${
+            canViewLending
+              ? pastDueRows.length > 0
+                ? 'border-rose-300 bg-rose-50/30 transition hover:border-rose-500'
+                : 'border-[#E2E5E9] transition hover:border-[#1E3A5F]'
+              : 'border-[#E2E5E9]'
           }`}
         >
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-[#596375]">Past-Due Arrears Monitor</span>
-            <AlertTriangle className={`h-4 w-4 ${pastDueRows.length > 0 ? 'text-rose-600' : 'text-emerald-600'}`} />
+            <AlertTriangle className={`h-4 w-4 ${canViewLending ? (pastDueRows.length > 0 ? 'text-rose-600' : 'text-emerald-600') : 'text-[#596375]'}`} />
           </div>
-          <p className={`mt-2 text-xl font-bold tabular-nums ${pastDueRows.length > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
-            {canViewLending ? `${pastDueRows.length} overdue` : '—'}
+          <p className={`mt-2 text-xl font-bold tabular-nums ${canViewLending ? (pastDueRows.length > 0 ? 'text-rose-700' : 'text-emerald-700') : 'text-[#596375]'}`}>
+            {canViewLending ? `${pastDueRows.length} overdue` : 'Restricted'}
           </p>
           <p className="mt-1 text-[11px] text-[#596375] tabular-nums">
             {canViewLending
@@ -356,16 +404,19 @@ export function DashboardPage({ userRole, office }: { userRole: string; office?:
                 : 'Zero overdue installments as of today'
               : 'Requires Lending role'}
           </p>
-        </Link>
+        </KpiCardContainer>
 
-        <Link to="/accounting" className="group rounded-lg border border-[#E2E5E9] bg-white p-4 transition hover:border-[#1E3A5F]">
+        <KpiCardContainer
+          to={canViewFinance ? '/accounting' : undefined}
+          className={`rounded-lg border border-[#E2E5E9] bg-white p-4 ${canViewFinance ? 'transition hover:border-[#1E3A5F]' : ''}`}
+        >
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-[#596375]">Books &amp; Subledger Parity</span>
             <BookCheck className="h-4 w-4 text-[#1E3A5F]" />
           </div>
           {!canViewFinance ? (
             <>
-              <p className="mt-2 text-base font-bold text-[#1E3A5F]">Accounting Role Required</p>
+              <p className="mt-2 text-base font-bold text-[#596375]">Accounting Role Required</p>
               <p className="mt-1 text-[11px] text-[#596375]">Managed by Bookkeeper &amp; Branch Head</p>
             </>
           ) : parityQuery.isPending ? (
@@ -391,7 +442,7 @@ export function DashboardPage({ userRole, office }: { userRole: string; office?:
           ) : (
             <p className="mt-2 text-xs text-rose-700">Unable to load parity report.</p>
           )}
-        </Link>
+        </KpiCardContainer>
       </section>
 
       {/* Actionable Attention Queues + Quick Counter Actions */}
@@ -413,8 +464,8 @@ export function DashboardPage({ userRole, office }: { userRole: string; office?:
                 className="flex items-center justify-between rounded-md border border-[#E2E5E9] bg-[#FAFBF9] px-3.5 py-3 transition hover:border-[#1E3A5F] hover:bg-white"
               >
                 <div className="min-w-0 pr-3">
-                  <p className="truncate text-xs font-semibold text-[#20252B]">{item.label}</p>
-                  <p className="mt-0.5 truncate text-[11px] text-[#596375]">{item.hint}</p>
+                  <p className="text-xs font-semibold leading-snug text-[#20252B]">{item.label}</p>
+                  <p className="mt-0.5 text-[11px] leading-snug text-[#596375]">{item.hint}</p>
                 </div>
                 <span
                   className={`flex h-7 min-w-7 shrink-0 items-center justify-center rounded-full px-2 font-mono text-xs font-bold ${

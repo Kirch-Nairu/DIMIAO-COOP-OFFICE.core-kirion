@@ -1,6 +1,6 @@
 import { useState, type ComponentType } from 'react';
 import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { BrowserRouter, NavLink, Navigate, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, NavLink, Navigate, Route, Routes, useNavigate } from 'react-router-dom';
 import {
   BookOpen,
   Briefcase,
@@ -147,7 +147,7 @@ const NAV_GROUPS: NavGroup[] = [
         to: '/admin/system',
         label: 'Backups & Setup',
         icon: DatabaseBackup,
-        roles: [ROLES.BranchHead, ROLES.Bookkeeper, ROLES.SystemAdmin],
+        roles: [ROLES.BranchHead, ROLES.Bookkeeper, ROLES.AuditOversight, ROLES.SystemAdmin],
       },
     ],
   },
@@ -358,6 +358,7 @@ function AuthGate({ onAuthenticated }: { onAuthenticated: (user: AuthUser) => vo
 
 function AuthenticatedWorkspace() {
   const qc = useQueryClient();
+  const navigate = useNavigate();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const meQuery = useQuery<AuthUser | null>({
@@ -391,10 +392,11 @@ function AuthenticatedWorkspace() {
 
   const logoutMutation = useMutation({
     mutationFn: () => apiRequest('/api/v1/auth/logout', { method: 'POST' }),
-    onSuccess: () => {
-      // Wipe all cached PII & financial queries on shared office workstations and return immediately to Sign In
-      qc.clear();
+    onSettled: () => {
+      // Wipe all cached PII & financial queries on shared office workstations even if session already expired (401)
+      qc.removeQueries({ predicate: (q) => q.queryKey[0] !== 'auth-me' });
       qc.setQueryData(['auth-me'], null);
+      navigate('/', { replace: true });
     },
   });
 
@@ -410,9 +412,10 @@ function AuthenticatedWorkspace() {
     return (
       <AuthGate
         onAuthenticated={(loggedInUser) => {
-          // Clear any prior workstation cache and immediately populate auth-me for zero-latency transition
-          qc.clear();
+          // Wipe prior workstation queries while keeping the auth-me observer mounted for instant sign-in navigation
+          qc.removeQueries({ predicate: (q) => q.queryKey[0] !== 'auth-me' });
           qc.setQueryData(['auth-me'], loggedInUser);
+          navigate('/', { replace: true });
         }}
       />
     );
@@ -442,13 +445,13 @@ function AuthenticatedWorkspace() {
   })).filter((g) => g.items.length > 0);
 
   const renderSidebarLinks = (closeOnNav: boolean) => (
-    <nav className="flex-1 space-y-5 overflow-y-auto px-3 py-4" aria-label="Cooperative modules">
+    <nav className="min-h-0 flex-1 space-y-3.5 overflow-y-auto px-3 py-3" aria-label="Cooperative modules">
       {visibleGroups.map((group) => (
         <div key={group.heading}>
           <p className="px-2.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
             {group.heading}
           </p>
-          <div className="mt-1.5 space-y-0.5">
+          <div className="mt-1 space-y-0.5">
             {group.items.map((item) => {
               const Icon = item.icon;
               return (
@@ -460,7 +463,7 @@ function AuthenticatedWorkspace() {
                     if (closeOnNav) setMobileMenuOpen(false);
                   }}
                   className={({ isActive }) =>
-                    `flex items-center gap-2.5 rounded-md px-2.5 py-2 text-xs font-medium transition ${
+                    `flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition ${
                       isActive
                         ? 'bg-white/15 font-semibold text-white'
                         : 'text-slate-200 hover:bg-white/10 hover:text-white'
@@ -481,18 +484,18 @@ function AuthenticatedWorkspace() {
   return (
     <div className="flex min-h-screen bg-[#F7F7F5] text-[#20252B]">
       {/* Desktop Deep Navy Sidebar */}
-      <aside className="hidden w-64 shrink-0 flex-col bg-[#1E3A5F] text-white lg:flex">
-        <div className="border-b border-white/10 px-4 py-4">
+      <aside className="hidden w-60 shrink-0 flex-col bg-[#1E3A5F] text-white lg:sticky lg:top-0 lg:flex lg:h-screen">
+        <div className="shrink-0 border-b border-white/10 px-4 py-3">
           <p className="text-[10px] font-bold uppercase tracking-widest text-slate-300">Cooperative Core</p>
           <p className="mt-0.5 truncate text-sm font-bold">{office?.cooperativeName ?? 'DiCoPro MPC'}</p>
           <p className="truncate text-[11px] text-slate-300">{office?.branchName ?? 'Main Office'}</p>
         </div>
         {renderSidebarLinks(false)}
-        <div className="border-t border-white/10 p-3">
+        <div className="shrink-0 border-t border-white/10 p-2.5">
           <NavLink
             to="/security"
             className={({ isActive }) =>
-              `flex items-center gap-2 rounded-md px-2.5 py-2 text-xs font-medium ${
+              `flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium ${
                 isActive ? 'bg-white/15 font-semibold text-white' : 'text-slate-200 hover:bg-white/10'
               }`
             }
@@ -507,8 +510,8 @@ function AuthenticatedWorkspace() {
       {mobileMenuOpen ? (
         <div className="fixed inset-0 z-50 flex lg:hidden" role="dialog" aria-modal="true" aria-label="Navigation menu">
           <div className="fixed inset-0 bg-slate-950/50" onClick={() => setMobileMenuOpen(false)} aria-hidden="true" />
-          <aside className="relative z-10 flex w-64 flex-col bg-[#1E3A5F] text-white shadow-xl">
-            <div className="flex items-center justify-between border-b border-white/10 px-4 py-4">
+          <aside className="relative z-10 flex h-full w-60 flex-col bg-[#1E3A5F] text-white shadow-xl">
+            <div className="flex shrink-0 items-center justify-between border-b border-white/10 px-4 py-3">
               <div>
                 <p className="text-sm font-bold">{office?.cooperativeName ?? 'DiCoPro MPC'}</p>
                 <p className="text-[11px] text-slate-300">{office?.branchName ?? 'Main Office'}</p>
@@ -523,6 +526,20 @@ function AuthenticatedWorkspace() {
               </button>
             </div>
             {renderSidebarLinks(true)}
+            <div className="shrink-0 border-t border-white/10 p-2.5">
+              <NavLink
+                to="/security"
+                onClick={() => setMobileMenuOpen(false)}
+                className={({ isActive }) =>
+                  `flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium ${
+                    isActive ? 'bg-white/15 font-semibold text-white' : 'text-slate-200 hover:bg-white/10'
+                  }`
+                }
+              >
+                <ShieldCheck className="h-4 w-4 shrink-0" />
+                <span>Security &amp; MFA</span>
+              </NavLink>
+            </div>
           </aside>
         </div>
       ) : null}
@@ -589,7 +606,7 @@ function AuthenticatedWorkspace() {
               path="/"
               element={
                 office && !isLive && hasRole(user.role, [ROLES.BranchHead, ROLES.Bookkeeper, ROLES.SystemAdmin]) ? (
-                  <SystemAdminPage />
+                  <SystemAdminPage userRole={user.role} />
                 ) : (
                   <DashboardPage userRole={user.role} office={office} />
                 )
@@ -597,14 +614,14 @@ function AuthenticatedWorkspace() {
             />
             <Route path="/members" element={<MembershipPage userRole={user.role} />} />
             <Route path="/capital" element={<CapitalDepositsPage />} />
-            <Route path="/lending" element={<LendingPage />} />
+            <Route path="/lending" element={<LendingPage userRole={user.role} />} />
             <Route path="/commercial" element={<CommercialDocumentsPage />} />
             <Route path="/treasury" element={<TreasuryPage />} />
             <Route path="/accounting" element={<AccountingPage onboardingState={office?.onboardingState} />} />
             <Route path="/policies" element={<PolicyDashboardPage onboardingState={office?.onboardingState} />} />
             <Route path="/staff" element={<StaffRolesPage />} />
-            <Route path="/audit" element={<AuditTrailPage />} />
-            <Route path="/admin/system" element={<SystemAdminPage />} />
+            <Route path="/audit" element={<AuditTrailPage userRole={user.role} />} />
+            <Route path="/admin/system" element={<SystemAdminPage userRole={user.role} />} />
             <Route
               path="/security"
               element={

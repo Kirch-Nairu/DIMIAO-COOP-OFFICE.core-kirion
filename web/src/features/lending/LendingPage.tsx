@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, FileText, PlusCircle, RefreshCw } from 'lucide-react';
 import { apiRequest, createIdempotencyKey, formatPhp, getManilaBusinessDate } from '../../shared/apiClient';
 import { EmptyState, NoticeBanner, SlideOverDrawer, StatusBadge } from '../../shared/components';
-import { formatInterestMethod, formatLoanProduct, formatPercent } from '../../shared/coopLabels';
+import { formatInterestMethod, formatLoanProduct, formatPercent, hasRole, ROLES } from '../../shared/coopLabels';
 
 interface MemberSummary {
   id: string;
@@ -98,8 +98,9 @@ interface PenaltyReview {
   reason: string | null;
 }
 
-export function LendingPage() {
+export function LendingPage({ userRole }: { userRole: string }) {
   const qc = useQueryClient();
+  const canDownloadDisclosure = hasRole(userRole, [ROLES.LoanOfficer, ROLES.Bookkeeper, ROLES.BranchHead, ROLES.AuditOversight, ROLES.SystemAdmin]);
   const [showApply, setShowApply] = useState(false);
 
   // New Loan Application form
@@ -691,7 +692,7 @@ export function LendingPage() {
         }
         onClose={() => setSelectedLoanId(null)}
         headerActions={
-          selectedLoan && selectedLoan.releaseDate ? (
+          selectedLoan && selectedLoan.releaseDate && canDownloadDisclosure ? (
             <a
               href={`/api/v1/documents/loans/${selectedLoan.id}/disclosure.pdf`}
               target="_blank"

@@ -324,7 +324,7 @@ export function CommercialDocumentsPage() {
 
           <div>
             <label htmlFor="sale-paid" className="block text-xs font-semibold">
-              Cash Paid Now (leave blank for full {formatPhp(previewTotal)})
+              Cash Paid Now
             </label>
             <input
               id="sale-paid"
@@ -339,6 +339,9 @@ export function CommercialDocumentsPage() {
                 setSaleIdemKey(createIdempotencyKey());
               }}
             />
+            <p className="mt-1 text-[11px] text-[#596375] tabular-nums">
+              Leave blank for full {formatPhp(previewTotal)}
+            </p>
           </div>
 
           <div>

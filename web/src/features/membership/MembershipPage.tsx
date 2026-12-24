@@ -146,6 +146,7 @@ export function MembershipPage({ userRole }: { userRole: string }) {
 
   const canRevealPii = hasRole(userRole, [ROLES.BranchHead, ROLES.Bookkeeper, ROLES.LoanOfficer, ROLES.AuditOversight, ROLES.SystemAdmin]);
   const canViewFinancials = hasRole(userRole, [ROLES.Cashier, ROLES.LoanOfficer, ROLES.Bookkeeper, ROLES.BranchHead, ROLES.AuditOversight, ROLES.SystemAdmin]);
+  const canDownloadSoa = hasRole(userRole, [ROLES.LoanOfficer, ROLES.Bookkeeper, ROLES.BranchHead, ROLES.AuditOversight, ROLES.SystemAdmin]);
 
   const membersQuery = useQuery({
     queryKey: ['members', search, statusFilter],
@@ -571,7 +572,7 @@ export function MembershipPage({ userRole }: { userRole: string }) {
           setRevealedProfile(null);
         }}
         headerActions={
-          selectedId ? (
+          selectedId && canDownloadSoa ? (
             <a
               href={`/api/v1/documents/members/${selectedId}/soa.pdf`}
               target="_blank"
@@ -626,16 +627,22 @@ export function MembershipPage({ userRole }: { userRole: string }) {
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
               <div className="rounded-md border border-[#E2E5E9] bg-[#FAFBF9] p-3">
                 <p className="text-[11px] font-semibold text-[#596375]">Share Capital (CBU)</p>
-                <p className="mt-1 font-mono text-sm font-bold text-[#1E3A5F] tabular-nums">{formatPhp(cbuBal)}</p>
+                <p className={`mt-1 text-sm font-bold ${canViewFinancials ? 'font-mono text-[#1E3A5F] tabular-nums' : 'text-[#596375]'}`}>
+                  {canViewFinancials ? formatPhp(cbuBal) : 'Restricted'}
+                </p>
               </div>
               <div className="rounded-md border border-[#E2E5E9] bg-[#FAFBF9] p-3">
                 <p className="text-[11px] font-semibold text-[#596375]">Savings Deposit</p>
-                <p className="mt-1 font-mono text-sm font-bold text-[#1E3A5F] tabular-nums">{formatPhp(savBal)}</p>
+                <p className={`mt-1 text-sm font-bold ${canViewFinancials ? 'font-mono text-[#1E3A5F] tabular-nums' : 'text-[#596375]'}`}>
+                  {canViewFinancials ? formatPhp(savBal) : 'Restricted'}
+                </p>
               </div>
               <div className="rounded-md border border-[#E2E5E9] bg-[#FAFBF9] p-3">
                 <p className="text-[11px] font-semibold text-[#596375]">Active Loans</p>
-                <p className="mt-1 font-mono text-sm font-bold text-[#1E3A5F] tabular-nums">
-                  {(loansQuery.data ?? []).filter((l) => l.status === 'ACTIVE' || l.status === 'PAST_DUE' || l.status === 'RESTRUCTURED').length}
+                <p className={`mt-1 text-sm font-bold ${canViewFinancials ? 'font-mono text-[#1E3A5F] tabular-nums' : 'text-[#596375]'}`}>
+                  {canViewFinancials
+                    ? (loansQuery.data ?? []).filter((l) => l.status === 'ACTIVE' || l.status === 'PAST_DUE' || l.status === 'RESTRUCTURED').length
+                    : 'Restricted'}
                 </p>
               </div>
               <div className="rounded-md border border-[#E2E5E9] bg-[#FAFBF9] p-3">
