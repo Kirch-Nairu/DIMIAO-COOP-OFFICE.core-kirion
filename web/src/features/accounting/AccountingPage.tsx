@@ -456,6 +456,14 @@ export function AccountingPage({ onboardingState }: { onboardingState?: string }
             </>
           ) : null}
           <a
+            href={`/api/v1/exports/trial-balance.csv${tbToDate ? `?asOfDate=${tbToDate}` : ''}`}
+            download
+            className="inline-flex items-center gap-1.5 rounded border border-[#1E3A5F] px-3 py-2 text-xs font-semibold text-[#1E3A5F] hover:bg-[#EEF4FA]"
+          >
+            <FileSpreadsheet className="h-3.5 w-3.5" />
+            Export Trial Balance CSV
+          </a>
+          <a
             href="/api/v1/documents/trial-balance.pdf"
             target="_blank"
             rel="noreferrer"

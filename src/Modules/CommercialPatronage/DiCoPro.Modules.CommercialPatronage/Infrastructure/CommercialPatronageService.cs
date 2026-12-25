@@ -949,6 +949,87 @@ public sealed class CommercialPatronageService(
         return (inv with { AmountPaid = nextPaid, BalanceDue = nextBalance, PaymentStatus = nextStatus }, amt);
     }
 
+    public async Task<PatronageInvoiceDto> PostOpeningTradeArInActiveTxAsync(
+        Guid memberId,
+        decimal openingTradeArBalance,
+        DateOnly cutOffDate,
+        Guid journalEntryId,
+        CancellationToken cancellationToken)
+    {
+        var actor = actorContext.RequireAuthenticated();
+        var amt = Money.Php(openingTradeArBalance).Amount;
+        if (amt <= 0m)
+            throw new DomainRuleException("INVALID_OPENING_TRADE_AR", "Opening Trade AR balance must be positive.");
+
+        var member = await membershipService.GetMemberSummaryByIdAsync(memberId, cancellationToken);
+
+        // Ensure an OPENING_TRADE_AR catalog item exists (auto-created cleanly so migration never requires pre-seeding catalog)
+        Guid itemId;
+        const string itemName = "Opening Trade AR Cut-Off Balance";
+        await using (var findCmd = unitOfWork.Connection.CreateCommand())
+        {
+            findCmd.Transaction = unitOfWork.CurrentTransaction;
+            findCmd.CommandText = "SELECT id FROM commercial.catalog_items WHERE item_code = 'OPENING_TRADE_AR' LIMIT 1;";
+            var found = await findCmd.ExecuteScalarAsync(cancellationToken);
+            if (found is Guid gid)
+            {
+                itemId = gid;
+            }
+            else
+            {
+                itemId = Guid.NewGuid();
+                await using var insItem = unitOfWork.Connection.CreateCommand();
+                insItem.Transaction = unitOfWork.CurrentTransaction;
+                insItem.CommandText = """
+                    INSERT INTO commercial.catalog_items
+                        (id, item_code, item_name, item_category, unit_of_measure, default_unit_price, revenue_system_role, is_active, allow_price_override)
+                    VALUES
+                        (@id, 'OPENING_TRADE_AR', @name, 'SERVICE', 'balance', 0.00, @role, FALSE, TRUE);
+                    """;
+                insItem.Parameters.AddWithValue("id", itemId);
+                insItem.Parameters.AddWithValue("name", itemName);
+                insItem.Parameters.AddWithValue("role", SystemAccountRoles.ProductSales);
+                await insItem.ExecuteNonQueryAsync(cancellationToken);
+            }
+        }
+
+        var invoiceId = Guid.NewGuid();
+        var invoiceNo = await NextInvoiceNoAsync(cutOffDate, cancellationToken);
+        var now = clock.UtcNow;
+
+        await using (var insCmd = unitOfWork.Connection.CreateCommand())
+        {
+            insCmd.Transaction = unitOfWork.CurrentTransaction;
+            insCmd.CommandText = """
+                INSERT INTO commercial.patronage_invoices
+                    (id, invoice_no, member_id, buyer_name, item_id, item_name, business_date, quantity, unit_price,
+                     total_amount, amount_paid, balance_due, payment_status, or_si_ref, journal_entry_id,
+                     recorded_by_user_id, recorded_at_utc, description, remarks)
+                VALUES
+                    (@id, @ino, @mid, @bname, @iid, @iname, @bdate, 1, @amt,
+                     @amt, 0, @amt, 'UNPAID', 'OPENING', @jeid,
+                     @uid, @now, 'Cut-off opening Trade Accounts Receivable', 'Migrated opening balance');
+                """;
+            insCmd.Parameters.AddWithValue("id", invoiceId);
+            insCmd.Parameters.AddWithValue("ino", invoiceNo);
+            insCmd.Parameters.AddWithValue("mid", memberId);
+            insCmd.Parameters.AddWithValue("bname", member.FullName);
+            insCmd.Parameters.AddWithValue("iid", itemId);
+            insCmd.Parameters.AddWithValue("iname", itemName);
+            insCmd.Parameters.AddWithValue("bdate", cutOffDate);
+            insCmd.Parameters.AddWithValue("amt", amt);
+            insCmd.Parameters.AddWithValue("jeid", journalEntryId);
+            insCmd.Parameters.AddWithValue("uid", actor.UserId);
+            insCmd.Parameters.AddWithValue("now", now);
+            await insCmd.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        return new PatronageInvoiceDto(
+            invoiceId, invoiceNo, memberId, member.FullName, itemId, itemName, cutOffDate,
+            1m, amt, amt, 0m, amt, "UNPAID", "OPENING", journalEntryId, now,
+            "Cut-off opening Trade Accounts Receivable", "Migrated opening balance");
+    }
+
     public async Task<MemberPatronageSummaryDto> GetMemberPatronageSummaryAsync(Guid memberId, CancellationToken cancellationToken, int? fiscalYear = null)
     {
         actorContext.RequireAuthenticated();

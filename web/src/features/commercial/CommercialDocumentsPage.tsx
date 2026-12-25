@@ -318,6 +318,13 @@ export function CommercialDocumentsPage() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
+          <a
+            href={`/api/v1/exports/patronage.csv?fiscalYear=${patronageYear}`}
+            download
+            className="inline-flex items-center gap-1.5 rounded border border-[#1E3A5F] px-3 py-2 text-xs font-semibold text-[#1E3A5F] hover:bg-[#EEF4FA]"
+          >
+            Export Patronage CSV ({patronageYear})
+          </a>
           {catalog.length === 0 ? (
             <button
               type="button"

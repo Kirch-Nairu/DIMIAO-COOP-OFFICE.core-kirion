@@ -314,11 +314,20 @@ export function CapitalDepositsPage() {
 
   return (
     <div className="space-y-5">
-      <div>
-        <h2 className="text-lg font-bold text-[#1E3A5F]">Share Capital (CBU) &amp; Member Savings</h2>
-        <p className="text-xs text-[#596375]">
-          Select a member to inspect live CBU and Savings balances, post deposits, request withdrawals, and approve dual-control disbursements.
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="text-lg font-bold text-[#1E3A5F]">Share Capital (CBU) &amp; Member Savings</h2>
+          <p className="text-xs text-[#596375]">
+            Select a member to inspect live CBU and Savings balances, post deposits, request withdrawals, and approve dual-control disbursements.
+          </p>
+        </div>
+        <a
+          href="/api/v1/exports/capital-balances.csv"
+          download
+          className="inline-flex items-center gap-1.5 rounded border border-[#1E3A5F] px-3 py-1.5 text-xs font-semibold text-[#1E3A5F] hover:bg-[#EEF4FA]"
+        >
+          Export CBU &amp; Savings CSV
+        </a>
       </div>
 
       {notice ? <NoticeBanner tone={notice.tone} message={notice.text} onDismiss={() => setNotice(null)} /> : null}

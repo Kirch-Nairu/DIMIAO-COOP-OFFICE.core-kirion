@@ -81,6 +81,7 @@ builder.Services.AddSingleton(sp =>
 builder.Services.AddScoped<IUnitOfWork, PostgresUnitOfWork>();
 builder.Services.AddScoped<CutOffMigrationService>();
 builder.Services.AddScoped<CapitalDebtOffsetService>();
+builder.Services.AddScoped<CooperativeExportService>();
 builder.Services.AddSingleton<EncryptedBackupService>();
 builder.Services.AddHostedService<ScheduledBackupHostedService>();
 
@@ -299,6 +300,38 @@ api.MapGet("/dashboard/summary", async (
 
 api.MapPost("/capital/debt-offset", async (CapitalDebtOffsetRequest req, CapitalDebtOffsetService svc, CancellationToken ct) =>
     Results.Created("/api/v1/capital/debt-offset", await svc.ExecuteCbuDebtOffsetAsync(req, ct)));
+
+var exportsGroup = api.MapGroup("/exports");
+
+exportsGroup.MapGet("/members.csv", async (CooperativeExportService svc, CancellationToken ct) =>
+{
+    var (fileName, bytes) = await svc.ExportMembersCsvAsync(ct);
+    return Results.File(bytes, "text/csv; charset=utf-8", fileName);
+});
+
+exportsGroup.MapGet("/loans-aging.csv", async (CooperativeExportService svc, CancellationToken ct) =>
+{
+    var (fileName, bytes) = await svc.ExportLoansAgingCsvAsync(ct);
+    return Results.File(bytes, "text/csv; charset=utf-8", fileName);
+});
+
+exportsGroup.MapGet("/capital-balances.csv", async (CooperativeExportService svc, CancellationToken ct) =>
+{
+    var (fileName, bytes) = await svc.ExportCapitalBalancesCsvAsync(ct);
+    return Results.File(bytes, "text/csv; charset=utf-8", fileName);
+});
+
+exportsGroup.MapGet("/trial-balance.csv", async (DateOnly? asOfDate, CooperativeExportService svc, CancellationToken ct) =>
+{
+    var (fileName, bytes) = await svc.ExportTrialBalanceCsvAsync(asOfDate, ct);
+    return Results.File(bytes, "text/csv; charset=utf-8", fileName);
+});
+
+exportsGroup.MapGet("/patronage.csv", async (int? fiscalYear, CooperativeExportService svc, CancellationToken ct) =>
+{
+    var (fileName, bytes) = await svc.ExportPatronageCsvAsync(fiscalYear, ct);
+    return Results.File(bytes, "text/csv; charset=utf-8", fileName);
+});
 
 var migrationGroup = api.MapGroup("/migration");
 

@@ -485,14 +485,25 @@ export function MembershipPage({ userRole }: { userRole: string }) {
             Search cooperative members, inspect unified 360° balances, MIGS standing, seminars, and RA 10173 protected records.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => setShowRegister((prev) => !prev)}
-          className="inline-flex items-center gap-1.5 rounded bg-[#1E3A5F] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#162C49]"
-        >
-          <UserPlus className="h-3.5 w-3.5" />
-          {showRegister ? 'Close Registration Form' : 'Register New Member'}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {hasRole(userRole, [ROLES.BranchHead, ROLES.Bookkeeper, ROLES.AuditOversight, ROLES.SystemAdmin]) ? (
+            <a
+              href="/api/v1/exports/members.csv"
+              download
+              className="inline-flex items-center gap-1.5 rounded border border-[#1E3A5F] px-3 py-2 text-xs font-semibold text-[#1E3A5F] hover:bg-[#EEF4FA]"
+            >
+              Export Members CSV (CAPR)
+            </a>
+          ) : null}
+          <button
+            type="button"
+            onClick={() => setShowRegister((prev) => !prev)}
+            className="inline-flex items-center gap-1.5 rounded bg-[#1E3A5F] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#162C49]"
+          >
+            <UserPlus className="h-3.5 w-3.5" />
+            {showRegister ? 'Close Registration Form' : 'Register New Member'}
+          </button>
+        </div>
       </div>
 
       {notice ? <NoticeBanner tone={notice.tone} message={notice.text} onDismiss={() => setNotice(null)} /> : null}

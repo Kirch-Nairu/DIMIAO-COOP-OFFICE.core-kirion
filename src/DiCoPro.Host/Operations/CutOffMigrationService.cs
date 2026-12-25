@@ -3,6 +3,7 @@ using DiCoPro.BuildingBlocks;
 using DiCoPro.Modules.AccountingGl.Contracts;
 using DiCoPro.Modules.AuditPrivacy.Contracts;
 using DiCoPro.Modules.CapitalDeposits.Contracts;
+using DiCoPro.Modules.CommercialPatronage.Contracts;
 using DiCoPro.Modules.Lending.Contracts;
 using DiCoPro.Modules.Membership.Contracts;
 using DiCoPro.Modules.PlatformTenancy.Contracts;
@@ -20,7 +21,8 @@ public sealed record MigrationDryRunPreviewDto(
     decimal TotalOpeningSavings,
     decimal TotalOpeningLoansReceivable,
     decimal TotalOpeningCashBank,
-    IReadOnlyList<MigrationValidationError> Errors);
+    IReadOnlyList<MigrationValidationError> Errors,
+    decimal TotalOpeningTradeAr = 0m);
 
 public sealed record MigrationImportResultDto(
     string Stage,
@@ -32,13 +34,15 @@ public sealed record MigrationImportResultDto(
     decimal TotalOpeningLoansReceivable,
     decimal TotalOpeningCashBank,
     string OnboardingState,
-    FullParityReportDto ParityReport);
+    FullParityReportDto ParityReport,
+    decimal TotalOpeningTradeAr = 0m);
 
 public sealed record CutOffImportPayload(
     DateOnly CutOffDate,
     string MembersCsv,
     string OpeningBalancesCsv,
-    string CashBankCsv);
+    string CashBankCsv,
+    string? OpeningLoansCsv = null);
 
 public sealed class CutOffMigrationService(
     IUnitOfWork unitOfWork,
@@ -48,6 +52,7 @@ public sealed class CutOffMigrationService(
     IMembershipService membershipService,
     ICapitalDepositsService capitalService,
     ILendingService lendingService,
+    ICommercialPatronageService commercialService,
     ITreasuryService treasuryService,
     IAccountingGlService accountingGl,
     ISubledgerParityReportService parityReportService,
@@ -58,33 +63,41 @@ public sealed class CutOffMigrationService(
         {
             "members" => (
                 "dicopro-template-members.csv",
-                "member_code,first_name,middle_name,last_name,membership_type,membership_status,date_joined,municipality,province,contact_number,ncfrs_registered,ncfrs_number,is_coconut_farmer,is_rice_farmer,farm_area_hectares\n" +
-                "DCP-0001,Juan,Santos,Dela Cruz,REGULAR,ACTIVE,2024-01-15,Dimiao,Bohol,09171234567,true,RSBSA-07-0001,true,false,2.50\n"),
+                "member_code,first_name,middle_name,last_name,suffix,membership_type,membership_status,date_joined,birthdate,sex,civil_status,address,municipality,province,contact_number,email,ncfrs_registered,ncfrs_number,is_coconut_farmer,is_rice_farmer,farm_area_hectares,farm_location,emergency_contact,spouse_next_of_kin,remarks\n" +
+                "DCP-0001,Juan,Santos,Dela Cruz,,REGULAR,ACTIVE,2024-01-15,1985-06-12,Male,Married,Purok 2 Brgy. Poblacion,Dimiao,Bohol,09171234567,juan@example.local,true,RSBSA-07-0001,true,false,2.50,Brgy. Poblacion Dimiao,Maria Dela Cruz (09170000001),Maria Dela Cruz,Founding coconut farmer\n"),
             "opening-balances" => (
                 "dicopro-template-opening-balances.csv",
-                "member_code,cbu_balance,savings_balance,active_loan_no,loan_product_code,loan_remaining_principal,loan_remaining_term_months\n" +
-                "DCP-0001,1500.00,450.00,LN-CUT-0001,REGULAR_LOAN,5000.00,4\n"),
+                "member_code,cbu_balance,savings_balance,active_loan_no,loan_product_code,loan_remaining_principal,loan_remaining_term_months,opening_trade_ar_balance\n" +
+                "DCP-0001,1500.00,450.00,LN-CUT-0001,REGULAR_LOAN,5000.00,4,350.00\n"),
+            "opening-loans" => (
+                "dicopro-template-opening-loans.csv",
+                "member_code,active_loan_no,loan_product_code,loan_remaining_principal,loan_remaining_term_months,monthly_interest_rate\n" +
+                "DCP-0001,LN-CUT-0002,DIMINISHING_LOAN,8000.00,6,0.02\n"),
             "cash-bank" => (
                 "dicopro-template-cash-bank.csv",
                 "account_code,opening_balance\n" +
                 "CASH_ON_HAND,25000.00\n" +
                 "BANK_GENERAL,120000.00\n"),
-            _ => throw new NotFoundDomainException($"Unknown migration template '{kind}'. Use members, opening-balances, or cash-bank.")
+            _ => throw new NotFoundDomainException($"Unknown migration template '{kind}'. Use members, opening-balances, opening-loans, or cash-bank.")
         };
 
     public async Task<MigrationDryRunPreviewDto> ValidateAsync(CutOffImportPayload payload, CancellationToken cancellationToken)
     {
         actorContext.RequireRole(CooperativeRoles.BranchHead, CooperativeRoles.Bookkeeper, CooperativeRoles.SystemAdmin);
         var parsed = await ParseAndValidateInternalAsync(payload, cancellationToken);
+        var totalLoanCount = parsed.Balances.Count(b => b.LoanRemainingPrincipal > 0m) + parsed.ExtraLoans.Count;
+        var totalLoansReceivable = parsed.Balances.Sum(b => b.LoanRemainingPrincipal) + parsed.ExtraLoans.Sum(l => l.LoanRemainingPrincipal);
+        var totalTradeAr = parsed.Balances.Sum(b => b.OpeningTradeArBalance);
         return new MigrationDryRunPreviewDto(
             parsed.Errors.Count == 0,
             parsed.Members.Count,
-            parsed.Balances.Count(b => b.LoanRemainingPrincipal > 0m),
+            totalLoanCount,
             parsed.Balances.Sum(b => b.CbuBalance),
             parsed.Balances.Sum(b => b.SavingsBalance),
-            parsed.Balances.Sum(b => b.LoanRemainingPrincipal),
+            totalLoansReceivable,
             parsed.CashBanks.Sum(c => c.OpeningBalance),
-            parsed.Errors);
+            parsed.Errors,
+            totalTradeAr);
     }
 
     public async Task<MigrationImportResultDto> ExecutePilotImportAsync(CutOffImportPayload payload, CancellationToken cancellationToken)
@@ -268,7 +281,8 @@ public sealed class CutOffMigrationService(
             // Build one balanced compound Opening Balance Journal Entry for the entire batch
             var totalCbu = parsed.Balances.Sum(b => b.CbuBalance);
             var totalSavings = parsed.Balances.Sum(b => b.SavingsBalance);
-            var totalLoans = parsed.Balances.Sum(b => b.LoanRemainingPrincipal);
+            var totalLoans = parsed.Balances.Sum(b => b.LoanRemainingPrincipal) + parsed.ExtraLoans.Sum(l => l.LoanRemainingPrincipal);
+            var totalTradeAr = parsed.Balances.Sum(b => b.OpeningTradeArBalance);
 
             var jvLines = new List<JournalLineInput>();
             var resolvedCashAccounts = new List<(CashBankAccountDto Account, decimal Amount)>();
@@ -283,6 +297,11 @@ public sealed class CutOffMigrationService(
             if (totalLoans > 0m)
             {
                 jvLines.Add(new JournalLineInput(null, SystemAccountRoles.LoansReceivable, totalLoans, 0m, Memo: $"Opening Loans Receivable ({stage})"));
+            }
+
+            if (totalTradeAr > 0m)
+            {
+                jvLines.Add(new JournalLineInput(null, SystemAccountRoles.TradeAccountsReceivable, totalTradeAr, 0m, Memo: $"Opening Trade Accounts Receivable ({stage})"));
             }
 
             if (totalCbu > 0m)
@@ -357,6 +376,27 @@ public sealed class CutOffMigrationService(
                         b.LoanRemainingTermMonths, cutOffDate, batchJvId!.Value, cancellationToken);
                     loansImported++;
                 }
+
+                if (b.OpeningTradeArBalance > 0m)
+                {
+                    await commercialService.PostOpeningTradeArInActiveTxAsync(
+                        memberId, b.OpeningTradeArBalance, cutOffDate, batchJvId!.Value, cancellationToken);
+                }
+            }
+
+            foreach (var extra in parsed.ExtraLoans)
+            {
+                if (!memberIdByCode.TryGetValue(extra.MemberCode, out var memberId))
+                {
+                    var existing = await membershipService.FindMemberSummaryByCodeAsync(extra.MemberCode, cancellationToken)
+                        ?? throw new DomainRuleException("UNKNOWN_MIGRATION_MEMBER", $"Member code '{extra.MemberCode}' in opening loans was not found.");
+                    memberId = existing.Id;
+                }
+
+                await lendingService.PostOpeningLoanInActiveTxAsync(
+                    memberId, extra.ActiveLoanNo, extra.LoanProductCode, extra.LoanRemainingPrincipal,
+                    extra.LoanRemainingTermMonths, cutOffDate, batchJvId!.Value, cancellationToken, extra.MonthlyInterestRateOverride);
+                loansImported++;
             }
 
             await tenancyService.AdvanceOnboardingStateAsync(
@@ -369,7 +409,7 @@ public sealed class CutOffMigrationService(
                 stage,
                 "MigrationBatch",
                 cutOffDate.ToString("yyyy-MM-dd"),
-                $"Completed {stage}: {parsed.Members.Count} members, {loansImported} opening loans, CBU {totalCbu:N2}, Savings {totalSavings:N2}, Loans {totalLoans:N2}, Cash/Bank {resolvedCashAccounts.Sum(x => x.Amount):N2}."), cancellationToken);
+                $"Completed {stage}: {parsed.Members.Count} members, {loansImported} opening loans, CBU {totalCbu:N2}, Savings {totalSavings:N2}, Loans {totalLoans:N2}, Trade AR {totalTradeAr:N2}, Cash/Bank {resolvedCashAccounts.Sum(x => x.Amount):N2}."), cancellationToken);
 
             var parity = await parityReportService.GetFullParityReportAsync(cancellationToken);
             await unitOfWork.CommitAsync(cancellationToken);
@@ -377,7 +417,7 @@ public sealed class CutOffMigrationService(
             return new MigrationImportResultDto(
                 stage, cutOffDate, parsed.Members.Count, loansImported,
                 totalCbu, totalSavings, totalLoans, resolvedCashAccounts.Sum(x => x.Amount),
-                nextOnboardingState, parity);
+                nextOnboardingState, parity, totalTradeAr);
         }
         catch
         {
@@ -391,6 +431,7 @@ public sealed class CutOffMigrationService(
         var errors = new List<MigrationValidationError>();
         var members = new List<RegisterMemberCommand>();
         var balances = new List<ParsedOpeningBalanceRow>();
+        var extraLoans = new List<ParsedOpeningLoanRow>();
         var cashBanks = new List<ParsedCashBankRow>();
 
         var seenMemberCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -402,147 +443,266 @@ public sealed class CutOffMigrationService(
             .Select(a => a.AccountCode)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-        // 1. Members CSV (15 exact columns; RFC-4180 quoted-comma aware; catches column shifts!)
+        // 1. Members CSV (supports full 25-column workbook template AND legacy 15-column template; strictly catches column shifts!)
         var memberLines = SplitCsvLines(payload.MembersCsv);
-        for (var i = 1; i < memberLines.Count; i++)
+        if (memberLines.Count > 0)
         {
-            var cols = ParseRfc4180CsvRow(memberLines[i]);
-            if (cols.Count != 15)
+            var headerCols = ParseRfc4180CsvRow(memberLines[0]).Select(h => h.Trim().ToLowerInvariant()).ToList();
+            var colIndex = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            for (var c = 0; c < headerCols.Count; c++)
             {
-                errors.Add(new MigrationValidationError("members", i + 1, "columns", $"Column shift detected: expected 15 columns, got {cols.Count}."));
-                continue;
+                colIndex[headerCols[c]] = c;
             }
 
-            var code = cols[0].Trim().ToUpperInvariant();
-            if (string.IsNullOrWhiteSpace(code))
-            {
-                errors.Add(new MigrationValidationError("members", i + 1, "member_code", "Member code is required."));
-                continue;
-            }
+            string? Col(List<string> row, string name) =>
+                colIndex.TryGetValue(name, out var idx) && idx < row.Count ? row[idx].Trim() : null;
 
-            if (!seenMemberCodes.Add(code))
+            for (var i = 1; i < memberLines.Count; i++)
             {
-                errors.Add(new MigrationValidationError("members", i + 1, "member_code", $"Duplicate member_code '{code}' in CSV."));
-                continue;
-            }
-
-            if (await membershipService.FindMemberSummaryByCodeAsync(code, cancellationToken) is not null)
-            {
-                errors.Add(new MigrationValidationError("members", i + 1, "member_code", $"Member code '{code}' already exists in database."));
-                continue;
-            }
-
-            if (!DateOnly.TryParse(cols[6].Trim(), CultureInfo.InvariantCulture, DateTimeStyles.None, out var dateJoined))
-            {
-                errors.Add(new MigrationValidationError("members", i + 1, "date_joined", $"Invalid date_joined '{cols[6]}'."));
-                continue;
-            }
-
-            decimal? farmArea = null;
-            if (!string.IsNullOrWhiteSpace(cols[14]))
-            {
-                if (!decimal.TryParse(cols[14].Trim(), NumberStyles.Number, CultureInfo.InvariantCulture, out var parsedArea) || parsedArea < 0m)
+                var cols = ParseRfc4180CsvRow(memberLines[i]);
+                if (cols.Count != headerCols.Count)
                 {
-                    errors.Add(new MigrationValidationError("members", i + 1, "farm_area_hectares", $"Invalid farm_area_hectares '{cols[14]}'."));
+                    errors.Add(new MigrationValidationError("members", i + 1, "columns", $"Column shift detected: expected {headerCols.Count} columns, got {cols.Count}."));
                     continue;
                 }
 
-                farmArea = parsedArea;
-            }
+                var code = (Col(cols, "member_code") ?? string.Empty).ToUpperInvariant();
+                if (string.IsNullOrWhiteSpace(code))
+                {
+                    errors.Add(new MigrationValidationError("members", i + 1, "member_code", "Member code is required."));
+                    continue;
+                }
 
-            members.Add(new RegisterMemberCommand(
-                code,
-                cols[1].Trim(),
-                string.IsNullOrWhiteSpace(cols[2]) ? null : cols[2].Trim(),
-                cols[3].Trim(),
-                null,
-                cols[4].Trim().ToUpperInvariant(),
-                cols[5].Trim().ToUpperInvariant(),
-                dateJoined,
-                Municipality: cols[7].Trim(),
-                Province: cols[8].Trim(),
-                ContactNumber: cols[9].Trim(),
-                NcfrsRegistered: ParseBool(cols[10]),
-                NcfrsNumber: string.IsNullOrWhiteSpace(cols[11]) ? null : cols[11].Trim(),
-                IsCoconutFarmer: ParseBool(cols[12]),
-                IsRiceFarmer: ParseBool(cols[13]),
-                FarmAreaHectares: farmArea));
+                if (!seenMemberCodes.Add(code))
+                {
+                    errors.Add(new MigrationValidationError("members", i + 1, "member_code", $"Duplicate member_code '{code}' in CSV."));
+                    continue;
+                }
+
+                if (await membershipService.FindMemberSummaryByCodeAsync(code, cancellationToken) is not null)
+                {
+                    errors.Add(new MigrationValidationError("members", i + 1, "member_code", $"Member code '{code}' already exists in database."));
+                    continue;
+                }
+
+                var rawDateJoined = Col(cols, "date_joined") ?? string.Empty;
+                if (!DateOnly.TryParse(rawDateJoined, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dateJoined))
+                {
+                    errors.Add(new MigrationValidationError("members", i + 1, "date_joined", $"Invalid date_joined '{rawDateJoined}'."));
+                    continue;
+                }
+
+                DateOnly? birthdate = null;
+                var rawBirthdate = Col(cols, "birthdate");
+                if (!string.IsNullOrWhiteSpace(rawBirthdate))
+                {
+                    if (!DateOnly.TryParse(rawBirthdate, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedBd))
+                    {
+                        errors.Add(new MigrationValidationError("members", i + 1, "birthdate", $"Invalid birthdate '{rawBirthdate}'."));
+                        continue;
+                    }
+
+                    birthdate = parsedBd;
+                }
+
+                decimal? farmArea = null;
+                var rawFarmArea = Col(cols, "farm_area_hectares");
+                if (!string.IsNullOrWhiteSpace(rawFarmArea))
+                {
+                    if (!decimal.TryParse(rawFarmArea, NumberStyles.Number, CultureInfo.InvariantCulture, out var parsedArea) || parsedArea < 0m)
+                    {
+                        errors.Add(new MigrationValidationError("members", i + 1, "farm_area_hectares", $"Invalid farm_area_hectares '{rawFarmArea}'."));
+                        continue;
+                    }
+
+                    farmArea = parsedArea;
+                }
+
+                static string? NullIfBlank(string? s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
+
+                members.Add(new RegisterMemberCommand(
+                    code,
+                    Col(cols, "first_name") ?? string.Empty,
+                    NullIfBlank(Col(cols, "middle_name")),
+                    Col(cols, "last_name") ?? string.Empty,
+                    NullIfBlank(Col(cols, "suffix")),
+                    (Col(cols, "membership_type") ?? "REGULAR").ToUpperInvariant(),
+                    (Col(cols, "membership_status") ?? "ACTIVE").ToUpperInvariant(),
+                    dateJoined,
+                    Birthdate: birthdate,
+                    Sex: NullIfBlank(Col(cols, "sex")),
+                    CivilStatus: NullIfBlank(Col(cols, "civil_status")),
+                    Address: NullIfBlank(Col(cols, "address")),
+                    Municipality: NullIfBlank(Col(cols, "municipality")),
+                    Province: NullIfBlank(Col(cols, "province")),
+                    ContactNumber: NullIfBlank(Col(cols, "contact_number")),
+                    Email: NullIfBlank(Col(cols, "email")),
+                    NcfrsRegistered: ParseBool(Col(cols, "ncfrs_registered") ?? string.Empty),
+                    NcfrsNumber: NullIfBlank(Col(cols, "ncfrs_number")),
+                    IsCoconutFarmer: ParseBool(Col(cols, "is_coconut_farmer") ?? string.Empty),
+                    IsRiceFarmer: ParseBool(Col(cols, "is_rice_farmer") ?? string.Empty),
+                    FarmAreaHectares: farmArea,
+                    FarmLocation: NullIfBlank(Col(cols, "farm_location")),
+                    EmergencyContact: NullIfBlank(Col(cols, "emergency_contact")),
+                    EmergencyContactNo: NullIfBlank(Col(cols, "emergency_contact_no")),
+                    Occupation: NullIfBlank(Col(cols, "occupation")),
+                    SpouseNextOfKin: NullIfBlank(Col(cols, "spouse_next_of_kin")),
+                    Remarks: NullIfBlank(Col(cols, "remarks"))));
+            }
         }
 
-        // 2. Opening Balances CSV (7 exact columns; validates cross-file member existence, duplicate balances, and DB loan_no!)
+        // 2. Opening Balances CSV (7 legacy columns OR 8 columns with opening_trade_ar_balance; validates column shifts & duplicates!)
         var balLines = SplitCsvLines(payload.OpeningBalancesCsv);
-        for (var i = 1; i < balLines.Count; i++)
+        if (balLines.Count > 0)
         {
-            var cols = ParseRfc4180CsvRow(balLines[i]);
-            if (cols.Count != 7)
+            var balHeader = ParseRfc4180CsvRow(balLines[0]);
+            var expectedBalCols = balHeader.Count >= 8 ? 8 : 7;
+            for (var i = 1; i < balLines.Count; i++)
             {
-                errors.Add(new MigrationValidationError("opening-balances", i + 1, "columns", $"Column shift detected: expected 7 columns, got {cols.Count}."));
+                var cols = ParseRfc4180CsvRow(balLines[i]);
+                if (cols.Count != expectedBalCols)
+                {
+                    errors.Add(new MigrationValidationError("opening-balances", i + 1, "columns", $"Column shift detected: expected {expectedBalCols} columns, got {cols.Count}."));
+                    continue;
+                }
+
+                var code = cols[0].Trim().ToUpperInvariant();
+                if (string.IsNullOrWhiteSpace(code))
+                {
+                    errors.Add(new MigrationValidationError("opening-balances", i + 1, "member_code", "Member code is required."));
+                    continue;
+                }
+
+                if (!seenBalanceMemberCodes.Add(code))
+                {
+                    errors.Add(new MigrationValidationError("opening-balances", i + 1, "member_code", $"Duplicate opening balance row for member '{code}'."));
+                    continue;
+                }
+
+                if (!seenMemberCodes.Contains(code) && await membershipService.FindMemberSummaryByCodeAsync(code, cancellationToken) is null)
+                {
+                    errors.Add(new MigrationValidationError("opening-balances", i + 1, "member_code", $"Member code '{code}' was not found in members CSV or existing registry."));
+                    continue;
+                }
+
+                if (!decimal.TryParse(cols[1].Trim(), NumberStyles.Number, CultureInfo.InvariantCulture, out var cbu) || cbu < 0m)
+                {
+                    errors.Add(new MigrationValidationError("opening-balances", i + 1, "cbu_balance", $"Invalid numeric cbu_balance '{cols[1]}'."));
+                    continue;
+                }
+
+                if (!decimal.TryParse(cols[2].Trim(), NumberStyles.Number, CultureInfo.InvariantCulture, out var sav) || sav < 0m)
+                {
+                    errors.Add(new MigrationValidationError("opening-balances", i + 1, "savings_balance", $"Invalid numeric savings_balance '{cols[2]}'."));
+                    continue;
+                }
+
+                var loanNo = cols[3].Trim().ToUpperInvariant();
+                var prodCode = string.IsNullOrWhiteSpace(cols[4]) ? "REGULAR_LOAN" : cols[4].Trim().ToUpperInvariant();
+                if (!decimal.TryParse(string.IsNullOrWhiteSpace(cols[5]) ? "0" : cols[5].Trim(), NumberStyles.Number, CultureInfo.InvariantCulture, out var loanPrin) || loanPrin < 0m)
+                {
+                    errors.Add(new MigrationValidationError("opening-balances", i + 1, "loan_remaining_principal", $"Invalid numeric loan_remaining_principal '{cols[5]}'."));
+                    continue;
+                }
+
+                if (!int.TryParse(string.IsNullOrWhiteSpace(cols[6]) ? "0" : cols[6].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var loanTerm) || loanTerm < 0)
+                {
+                    errors.Add(new MigrationValidationError("opening-balances", i + 1, "loan_remaining_term_months", $"Invalid integer loan_remaining_term_months '{cols[6]}'."));
+                    continue;
+                }
+
+                var tradeAr = 0m;
+                if (expectedBalCols >= 8 && !string.IsNullOrWhiteSpace(cols[7]))
+                {
+                    if (!decimal.TryParse(cols[7].Trim(), NumberStyles.Number, CultureInfo.InvariantCulture, out var parsedAr) || parsedAr < 0m)
+                    {
+                        errors.Add(new MigrationValidationError("opening-balances", i + 1, "opening_trade_ar_balance", $"Invalid numeric opening_trade_ar_balance '{cols[7]}'."));
+                        continue;
+                    }
+
+                    tradeAr = parsedAr;
+                }
+
+                if (loanPrin > 0m)
+                {
+                    if (string.IsNullOrWhiteSpace(loanNo) || !seenLoanNos.Add(loanNo))
+                    {
+                        errors.Add(new MigrationValidationError("opening-balances", i + 1, "active_loan_no", $"Unique active_loan_no required when loan_remaining_principal > 0 ('{loanNo}')."));
+                        continue;
+                    }
+
+                    if (await lendingService.LoanNumberExistsAsync(loanNo, cancellationToken))
+                    {
+                        errors.Add(new MigrationValidationError("opening-balances", i + 1, "active_loan_no", $"Loan number '{loanNo}' already exists in database."));
+                        continue;
+                    }
+
+                    if (loanTerm < 1) loanTerm = 1;
+                }
+
+                balances.Add(new ParsedOpeningBalanceRow(
+                    code, Money.Php(cbu).Amount, Money.Php(sav).Amount, loanNo, prodCode,
+                    Money.Php(loanPrin).Amount, loanTerm, Money.Php(tradeAr).Amount));
+            }
+        }
+
+        // 2B. Optional Multi-Loan Opening Loans CSV (6 columns: member_code, active_loan_no, loan_product_code, loan_remaining_principal, loan_remaining_term_months, monthly_interest_rate)
+        var extraLoanLines = SplitCsvLines(payload.OpeningLoansCsv);
+        for (var i = 1; i < extraLoanLines.Count; i++)
+        {
+            var cols = ParseRfc4180CsvRow(extraLoanLines[i]);
+            if (cols.Count is not (5 or 6))
+            {
+                errors.Add(new MigrationValidationError("opening-loans", i + 1, "columns", $"Column shift detected: expected 6 columns, got {cols.Count}."));
                 continue;
             }
 
             var code = cols[0].Trim().ToUpperInvariant();
-            if (string.IsNullOrWhiteSpace(code))
+            if (string.IsNullOrWhiteSpace(code) || (!seenMemberCodes.Contains(code) && await membershipService.FindMemberSummaryByCodeAsync(code, cancellationToken) is null))
             {
-                errors.Add(new MigrationValidationError("opening-balances", i + 1, "member_code", "Member code is required."));
+                errors.Add(new MigrationValidationError("opening-loans", i + 1, "member_code", $"Member code '{code}' was not found in members CSV or existing registry."));
                 continue;
             }
 
-            if (!seenBalanceMemberCodes.Add(code))
+            var loanNo = cols[1].Trim().ToUpperInvariant();
+            if (string.IsNullOrWhiteSpace(loanNo) || !seenLoanNos.Add(loanNo))
             {
-                errors.Add(new MigrationValidationError("opening-balances", i + 1, "member_code", $"Duplicate opening balance row for member '{code}'."));
+                errors.Add(new MigrationValidationError("opening-loans", i + 1, "active_loan_no", $"Duplicate or blank active_loan_no '{loanNo}'."));
                 continue;
             }
 
-            if (!seenMemberCodes.Contains(code) && await membershipService.FindMemberSummaryByCodeAsync(code, cancellationToken) is null)
+            if (await lendingService.LoanNumberExistsAsync(loanNo, cancellationToken))
             {
-                errors.Add(new MigrationValidationError("opening-balances", i + 1, "member_code", $"Member code '{code}' was not found in members CSV or existing registry."));
+                errors.Add(new MigrationValidationError("opening-loans", i + 1, "active_loan_no", $"Loan number '{loanNo}' already exists in database."));
                 continue;
             }
 
-            if (!decimal.TryParse(cols[1].Trim(), NumberStyles.Number, CultureInfo.InvariantCulture, out var cbu) || cbu < 0m)
+            var prodCode = string.IsNullOrWhiteSpace(cols[2]) ? "REGULAR_LOAN" : cols[2].Trim().ToUpperInvariant();
+            if (!decimal.TryParse(cols[3].Trim(), NumberStyles.Number, CultureInfo.InvariantCulture, out var loanPrin) || loanPrin <= 0m)
             {
-                errors.Add(new MigrationValidationError("opening-balances", i + 1, "cbu_balance", $"Invalid numeric cbu_balance '{cols[1]}'."));
+                errors.Add(new MigrationValidationError("opening-loans", i + 1, "loan_remaining_principal", $"Invalid positive loan_remaining_principal '{cols[3]}'."));
                 continue;
             }
 
-            if (!decimal.TryParse(cols[2].Trim(), NumberStyles.Number, CultureInfo.InvariantCulture, out var sav) || sav < 0m)
+            if (!int.TryParse(cols[4].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var loanTerm) || loanTerm < 1)
             {
-                errors.Add(new MigrationValidationError("opening-balances", i + 1, "savings_balance", $"Invalid numeric savings_balance '{cols[2]}'."));
+                errors.Add(new MigrationValidationError("opening-loans", i + 1, "loan_remaining_term_months", $"Invalid integer loan_remaining_term_months '{cols[4]}'."));
                 continue;
             }
 
-            var loanNo = cols[3].Trim().ToUpperInvariant();
-            var prodCode = string.IsNullOrWhiteSpace(cols[4]) ? "REGULAR_LOAN" : cols[4].Trim().ToUpperInvariant();
-            if (!decimal.TryParse(string.IsNullOrWhiteSpace(cols[5]) ? "0" : cols[5].Trim(), NumberStyles.Number, CultureInfo.InvariantCulture, out var loanPrin) || loanPrin < 0m)
+            decimal? rateOverride = null;
+            if (cols.Count == 6 && !string.IsNullOrWhiteSpace(cols[5]))
             {
-                errors.Add(new MigrationValidationError("opening-balances", i + 1, "loan_remaining_principal", $"Invalid numeric loan_remaining_principal '{cols[5]}'."));
-                continue;
-            }
-
-            if (!int.TryParse(string.IsNullOrWhiteSpace(cols[6]) ? "0" : cols[6].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var loanTerm) || loanTerm < 0)
-            {
-                errors.Add(new MigrationValidationError("opening-balances", i + 1, "loan_remaining_term_months", $"Invalid integer loan_remaining_term_months '{cols[6]}'."));
-                continue;
-            }
-
-            if (loanPrin > 0m)
-            {
-                if (string.IsNullOrWhiteSpace(loanNo) || !seenLoanNos.Add(loanNo))
+                if (!decimal.TryParse(cols[5].Trim(), NumberStyles.Number, CultureInfo.InvariantCulture, out var parsedRate) || parsedRate < 0m || parsedRate > 1m)
                 {
-                    errors.Add(new MigrationValidationError("opening-balances", i + 1, "active_loan_no", $"Unique active_loan_no required when loan_remaining_principal > 0 ('{loanNo}')."));
+                    errors.Add(new MigrationValidationError("opening-loans", i + 1, "monthly_interest_rate", $"Invalid monthly_interest_rate '{cols[5]}' (expected decimal e.g. 0.02)."));
                     continue;
                 }
 
-                if (await lendingService.LoanNumberExistsAsync(loanNo, cancellationToken))
-                {
-                    errors.Add(new MigrationValidationError("opening-balances", i + 1, "active_loan_no", $"Loan number '{loanNo}' already exists in database."));
-                    continue;
-                }
-
-                if (loanTerm < 1) loanTerm = 1;
+                rateOverride = parsedRate;
             }
 
-            balances.Add(new ParsedOpeningBalanceRow(code, Money.Php(cbu).Amount, Money.Php(sav).Amount, loanNo, prodCode, Money.Php(loanPrin).Amount, loanTerm));
+            extraLoans.Add(new ParsedOpeningLoanRow(code, loanNo, prodCode, Money.Php(loanPrin).Amount, loanTerm, rateOverride));
         }
 
         // 3. Cash/Bank Opening CSV (2 exact columns; validates unique & existing treasury account codes)
@@ -578,7 +738,7 @@ public sealed class CutOffMigrationService(
             cashBanks.Add(new ParsedCashBankRow(acctCode, Money.Php(amt).Amount));
         }
 
-        return new ParsedMigrationBatch(members, balances, cashBanks, errors);
+        return new ParsedMigrationBatch(members, balances, extraLoans, cashBanks, errors);
     }
 
     /// <summary>
@@ -642,7 +802,8 @@ public sealed class CutOffMigrationService(
     private static bool ParseBool(string raw) =>
         raw.Trim().Equals("true", StringComparison.OrdinalIgnoreCase) || raw.Trim() == "1" || raw.Trim().Equals("yes", StringComparison.OrdinalIgnoreCase);
 
-    private sealed record ParsedOpeningBalanceRow(string MemberCode, decimal CbuBalance, decimal SavingsBalance, string? ActiveLoanNo, string? LoanProductCode, decimal LoanRemainingPrincipal, int LoanRemainingTermMonths);
+    private sealed record ParsedOpeningBalanceRow(string MemberCode, decimal CbuBalance, decimal SavingsBalance, string? ActiveLoanNo, string? LoanProductCode, decimal LoanRemainingPrincipal, int LoanRemainingTermMonths, decimal OpeningTradeArBalance);
+    private sealed record ParsedOpeningLoanRow(string MemberCode, string ActiveLoanNo, string LoanProductCode, decimal LoanRemainingPrincipal, int LoanRemainingTermMonths, decimal? MonthlyInterestRateOverride);
     private sealed record ParsedCashBankRow(string AccountCode, decimal OpeningBalance);
-    private sealed record ParsedMigrationBatch(List<RegisterMemberCommand> Members, List<ParsedOpeningBalanceRow> Balances, List<ParsedCashBankRow> CashBanks, List<MigrationValidationError> Errors);
+    private sealed record ParsedMigrationBatch(List<RegisterMemberCommand> Members, List<ParsedOpeningBalanceRow> Balances, List<ParsedOpeningLoanRow> ExtraLoans, List<ParsedCashBankRow> CashBanks, List<MigrationValidationError> Errors);
 }

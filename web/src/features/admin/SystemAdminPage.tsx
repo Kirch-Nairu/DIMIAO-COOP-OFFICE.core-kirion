@@ -41,6 +41,7 @@ interface DryRunPreview {
   totalOpeningSavings: number;
   totalOpeningLoansReceivable: number;
   totalOpeningCashBank: number;
+  totalOpeningTradeAr?: number;
   errors: Array<{ fileKind: string; rowNumber: number; field: string; message: string }>;
 }
 
@@ -122,6 +123,8 @@ export function SystemAdminPage({ userRole }: { userRole: string }) {
   const [membersFileName, setMembersFileName] = useState('');
   const [balancesCsv, setBalancesCsv] = useState('');
   const [balancesFileName, setBalancesFileName] = useState('');
+  const [openingLoansCsv, setOpeningLoansCsv] = useState('');
+  const [openingLoansFileName, setOpeningLoansFileName] = useState('');
   const [cashBankCsv, setCashBankCsv] = useState('');
   const [cashBankFileName, setCashBankFileName] = useState('');
   const [showRawPaste, setShowRawPaste] = useState(false);
@@ -202,14 +205,14 @@ export function SystemAdminPage({ userRole }: { userRole: string }) {
     mutationFn: () =>
       apiRequest<DryRunPreview>('/api/v1/migration/validate', {
         method: 'POST',
-        body: JSON.stringify({ cutOffDate, membersCsv, openingBalancesCsv: balancesCsv, cashBankCsv }),
+        body: JSON.stringify({ cutOffDate, membersCsv, openingBalancesCsv: balancesCsv, cashBankCsv, openingLoansCsv: openingLoansCsv.trim() || null }),
       }),
     onSuccess: (res) => {
       setPreview(res);
       setNotice({
         tone: res.isValid ? 'success' : 'error',
         text: res.isValid
-          ? `Dry-Run PASSED: ${res.memberRowCount} member row(s), ${res.openingLoanCount} opening loan(s), CBU ${formatPhp(res.totalOpeningCbu)}, Savings ${formatPhp(res.totalOpeningSavings)}, Loans ${formatPhp(res.totalOpeningLoansReceivable)}, Cash/Bank ${formatPhp(res.totalOpeningCashBank)}.`
+          ? `Dry-Run PASSED: ${res.memberRowCount} member(s), ${res.openingLoanCount} loan(s), CBU ${formatPhp(res.totalOpeningCbu)}, Savings ${formatPhp(res.totalOpeningSavings)}, Loans ${formatPhp(res.totalOpeningLoansReceivable)}, Trade AR ${formatPhp(res.totalOpeningTradeAr ?? 0)}, Cash/Bank ${formatPhp(res.totalOpeningCashBank)}.`
           : `Dry-Run caught ${res.errors.length} validation error(s). Fix before importing.`,
       });
     },
@@ -220,7 +223,7 @@ export function SystemAdminPage({ userRole }: { userRole: string }) {
     mutationFn: () =>
       apiRequest('/api/v1/migration/pilot-import', {
         method: 'POST',
-        body: JSON.stringify({ cutOffDate, membersCsv, openingBalancesCsv: balancesCsv, cashBankCsv }),
+        body: JSON.stringify({ cutOffDate, membersCsv, openingBalancesCsv: balancesCsv, cashBankCsv, openingLoansCsv: openingLoansCsv.trim() || null }),
       }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['office-profile'] });
@@ -246,7 +249,7 @@ export function SystemAdminPage({ userRole }: { userRole: string }) {
     mutationFn: () =>
       apiRequest('/api/v1/migration/cutoff-import', {
         method: 'POST',
-        body: JSON.stringify({ cutOffDate, membersCsv, openingBalancesCsv: balancesCsv, cashBankCsv }),
+        body: JSON.stringify({ cutOffDate, membersCsv, openingBalancesCsv: balancesCsv, cashBankCsv, openingLoansCsv: openingLoansCsv.trim() || null }),
       }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['office-profile'] });
@@ -635,10 +638,13 @@ export function SystemAdminPage({ userRole }: { userRole: string }) {
               </div>
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 <a href="/api/v1/migration/templates/members" className="inline-flex items-center gap-1 rounded border border-[#1E3A5F] px-2.5 py-1 font-semibold text-[#1E3A5F] hover:bg-[#EEF4FA]">
-                  <Download className="h-3 w-3" /> Members CSV
+                  <Download className="h-3 w-3" /> Members (25-Col)
                 </a>
                 <a href="/api/v1/migration/templates/opening-balances" className="inline-flex items-center gap-1 rounded border border-[#1E3A5F] px-2.5 py-1 font-semibold text-[#1E3A5F] hover:bg-[#EEF4FA]">
-                  <Download className="h-3 w-3" /> Balances CSV
+                  <Download className="h-3 w-3" /> Balances + AR
+                </a>
+                <a href="/api/v1/migration/templates/opening-loans" className="inline-flex items-center gap-1 rounded border border-[#1E3A5F] px-2.5 py-1 font-semibold text-[#1E3A5F] hover:bg-[#EEF4FA]">
+                  <Download className="h-3 w-3" /> Multi-Loans CSV
                 </a>
                 <a href="/api/v1/migration/templates/cash-bank" className="inline-flex items-center gap-1 rounded border border-[#1E3A5F] px-2.5 py-1 font-semibold text-[#1E3A5F] hover:bg-[#EEF4FA]">
                   <Download className="h-3 w-3" /> Cash/Bank CSV
@@ -653,20 +659,25 @@ export function SystemAdminPage({ userRole }: { userRole: string }) {
               </div>
             </div>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
               <div>
                 <label htmlFor="mig-date" className="block text-xs font-semibold">Cut-Off Date</label>
                 <input id="mig-date" type="date" className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5 text-xs" value={cutOffDate} onChange={(e) => setCutOffDate(e.target.value)} />
               </div>
               <div>
-                <label htmlFor="mig-f-mem" className="block text-xs font-semibold">Members CSV File</label>
+                <label htmlFor="mig-f-mem" className="block text-xs font-semibold">Members CSV (25-Col)</label>
                 <input id="mig-f-mem" type="file" accept=".csv,text/csv" onChange={(e) => handleCsvFile(e, setMembersCsv, setMembersFileName)} className="mt-1 block w-full text-xs" />
                 {membersFileName ? <p className="mt-0.5 text-[11px] text-emerald-700">Loaded: {membersFileName}</p> : null}
               </div>
               <div>
-                <label htmlFor="mig-f-bal" className="block text-xs font-semibold">Opening Balances CSV File</label>
+                <label htmlFor="mig-f-bal" className="block text-xs font-semibold">Opening Balances + AR</label>
                 <input id="mig-f-bal" type="file" accept=".csv,text/csv" onChange={(e) => handleCsvFile(e, setBalancesCsv, setBalancesFileName)} className="mt-1 block w-full text-xs" />
                 {balancesFileName ? <p className="mt-0.5 text-[11px] text-emerald-700">Loaded: {balancesFileName}</p> : null}
+              </div>
+              <div>
+                <label htmlFor="mig-f-loans" className="block text-xs font-semibold">Extra Loans CSV (optional)</label>
+                <input id="mig-f-loans" type="file" accept=".csv,text/csv" onChange={(e) => handleCsvFile(e, setOpeningLoansCsv, setOpeningLoansFileName)} className="mt-1 block w-full text-xs" />
+                {openingLoansFileName ? <p className="mt-0.5 text-[11px] text-emerald-700">Loaded: {openingLoansFileName}</p> : null}
               </div>
               <div>
                 <label htmlFor="mig-f-cb" className="block text-xs font-semibold">Cash / Bank CSV File</label>
@@ -676,9 +687,10 @@ export function SystemAdminPage({ userRole }: { userRole: string }) {
             </div>
 
             {showRawPaste ? (
-              <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
+              <div className="grid grid-cols-1 gap-3 lg:grid-cols-4">
                 <textarea rows={4} placeholder="Paste Members CSV content..." className="rounded border border-[#C9CFD7] p-2 font-mono text-[11px]" value={membersCsv} onChange={(e) => setMembersCsv(e.target.value)} />
                 <textarea rows={4} placeholder="Paste Opening Balances CSV content..." className="rounded border border-[#C9CFD7] p-2 font-mono text-[11px]" value={balancesCsv} onChange={(e) => setBalancesCsv(e.target.value)} />
+                <textarea rows={4} placeholder="Paste Extra Multi-Loans CSV (optional)..." className="rounded border border-[#C9CFD7] p-2 font-mono text-[11px]" value={openingLoansCsv} onChange={(e) => setOpeningLoansCsv(e.target.value)} />
                 <textarea rows={4} placeholder="Paste Cash/Bank CSV content..." className="rounded border border-[#C9CFD7] p-2 font-mono text-[11px]" value={cashBankCsv} onChange={(e) => setCashBankCsv(e.target.value)} />
               </div>
             ) : null}

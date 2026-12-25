@@ -118,6 +118,12 @@ public interface ICommercialPatronageService
     Task<InvoiceVoidRequestDto> ApproveInvoiceVoidAsync(Guid invoiceId, CancellationToken cancellationToken);
     Task<IReadOnlyList<InvoiceVoidRequestDto>> ListInvoiceVoidsAsync(string? status, CancellationToken cancellationToken);
     Task<(PatronageInvoiceDto UpdatedInvoice, decimal OffsetApplied)> ApplyCapitalDebtOffsetToInvoiceInActiveTxAsync(Guid invoiceId, decimal offsetAmount, CancellationToken cancellationToken);
+    Task<PatronageInvoiceDto> PostOpeningTradeArInActiveTxAsync(
+        Guid memberId,
+        decimal openingTradeArBalance,
+        DateOnly cutOffDate,
+        Guid journalEntryId,
+        CancellationToken cancellationToken);
 
     Task<IReadOnlyList<PatronageInvoiceDto>> ListInvoicesAsync(Guid? memberId, string? paymentStatus, CancellationToken cancellationToken);
     Task<(IReadOnlyList<PatronageInvoiceDto> Items, int TotalCount)> ListInvoicesPagedAsync(Guid? memberId, string? paymentStatus, string? search, int page, int pageSize, CancellationToken cancellationToken);

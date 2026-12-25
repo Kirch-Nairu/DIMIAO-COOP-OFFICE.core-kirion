@@ -153,12 +153,14 @@ public interface ILendingService
         int remainingTermMonths,
         DateOnly cutOffDate,
         Guid journalEntryId,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        decimal? monthlyInterestRateOverride = null);
     Task<LoanDto> GetLoanByIdAsync(Guid loanId, CancellationToken cancellationToken);
     Task<IReadOnlyList<LoanDto>> ListLoansAsync(Guid? memberId, string? status, CancellationToken cancellationToken);
     Task<(IReadOnlyList<LoanDto> Items, int TotalCount)> ListLoansPagedAsync(Guid? memberId, string? status, string? search, int page, int pageSize, CancellationToken cancellationToken);
     Task<IReadOnlyList<LoanInstallmentDto>> GetLoanScheduleAsync(Guid loanId, bool includeSuperseded, CancellationToken cancellationToken);
     Task<IReadOnlyList<LoanPaymentDto>> ListLoanPaymentsAsync(Guid loanId, CancellationToken cancellationToken);
+    Task<LoanPaymentDto?> FindLoanPaymentByIdAsync(Guid paymentId, CancellationToken cancellationToken);
     Task<decimal> GetMemberTotalLoanInterestPaidAsync(Guid memberId, DateOnly? fromDate, DateOnly? toDate, CancellationToken cancellationToken);
     Task<int> GetMemberMaxPastDueDaysAsync(Guid memberId, DateOnly asOfDate, CancellationToken cancellationToken);
     Task<bool> LoanNumberExistsAsync(string loanNo, CancellationToken cancellationToken);

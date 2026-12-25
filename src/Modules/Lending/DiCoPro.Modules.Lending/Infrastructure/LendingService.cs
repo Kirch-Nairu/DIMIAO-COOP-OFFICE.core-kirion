@@ -1367,7 +1367,8 @@ public sealed class LendingService(
         int remainingTermMonths,
         DateOnly cutOffDate,
         Guid journalEntryId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        decimal? monthlyInterestRateOverride = null)
     {
         var actor = actorContext.RequireAuthenticated();
         var prin = Money.Php(remainingPrincipal).Amount;
@@ -1377,11 +1378,15 @@ public sealed class LendingService(
         }
 
         var (policyVersion, policyPayload) = await policyService.GetActiveLoanProductPolicyAsync(productCode, cutOffDate, cancellationToken);
+        var effectiveRate = monthlyInterestRateOverride.HasValue && monthlyInterestRateOverride.Value >= 0m
+            ? monthlyInterestRateOverride.Value
+            : policyPayload.MonthlyInterestRate;
+        var effectivePolicy = policyPayload with { MonthlyInterestRate = effectiveRate };
         var loanId = Guid.NewGuid();
         var now = clock.UtcNow;
         var term = Math.Clamp(remainingTermMonths, 1, 120);
-        var schedule = LoanCalculationEngine.GenerateSchedule(prin, policyPayload.MonthlyInterestRate, term, policyPayload.InterestMethod, cutOffDate);
-        var snapshotJson = JsonSerializer.Serialize(policyPayload, JsonOptions);
+        var schedule = LoanCalculationEngine.GenerateSchedule(prin, effectiveRate, term, effectivePolicy.InterestMethod, cutOffDate);
+        var snapshotJson = JsonSerializer.Serialize(effectivePolicy, JsonOptions);
 
         await using (var cmd = unitOfWork.Connection.CreateCommand())
         {
@@ -1407,8 +1412,8 @@ public sealed class LendingService(
             cmd.Parameters.AddWithValue("pvid", policyVersion.Id);
             cmd.Parameters.Add(new NpgsqlParameter("snap", NpgsqlDbType.Jsonb) { Value = snapshotJson });
             cmd.Parameters.AddWithValue("prin", prin);
-            cmd.Parameters.AddWithValue("imeth", policyPayload.InterestMethod);
-            cmd.Parameters.AddWithValue("mrate", policyPayload.MonthlyInterestRate);
+            cmd.Parameters.AddWithValue("imeth", effectivePolicy.InterestMethod);
+            cmd.Parameters.AddWithValue("mrate", effectiveRate);
             cmd.Parameters.AddWithValue("term", term);
             cmd.Parameters.AddWithValue("cdate", cutOffDate);
             cmd.Parameters.AddWithValue("mdate", schedule[^1].DueDate);
@@ -1419,10 +1424,41 @@ public sealed class LendingService(
         }
 
         await InsertScheduleVersionAsync(
-            loanId, 1, "OPENING_MIGRATION", policyPayload.InterestMethod,
-            policyPayload.MonthlyInterestRate, term, prin, schedule, cancellationToken);
+            loanId, 1, "OPENING_MIGRATION", effectivePolicy.InterestMethod,
+            effectiveRate, term, prin, schedule, cancellationToken);
 
         return await GetLoanByIdAsync(loanId, cancellationToken);
+    }
+
+    public async Task<LoanPaymentDto?> FindLoanPaymentByIdAsync(Guid paymentId, CancellationToken cancellationToken)
+    {
+        actorContext.RequireAuthenticated();
+        await unitOfWork.OpenAsync(cancellationToken);
+        await using var cmd = unitOfWork.Connection.CreateCommand();
+        cmd.Transaction = unitOfWork.CurrentTransaction;
+        cmd.CommandText = """
+            SELECT id, reference_no, loan_id, member_id, cash_bank_account_id, business_date,
+                   amount_received, penalty_allocated, interest_allocated, principal_allocated,
+                   or_ref, journal_entry_id, recorded_at_utc,
+                   EXISTS (
+                       SELECT 1 FROM lending.loan_payment_reversal_requests r
+                       WHERE r.payment_id = lending.loan_payments.id AND r.status = 'APPROVED'
+                   ) AS is_reversed
+            FROM lending.loan_payments
+            WHERE id = @id;
+            """;
+        cmd.Parameters.AddWithValue("id", paymentId);
+        await using var r = await cmd.ExecuteReaderAsync(cancellationToken);
+        if (!await r.ReadAsync(cancellationToken))
+            return null;
+
+        return new LoanPaymentDto(
+            r.GetGuid(0), r.GetString(1), r.GetGuid(2), r.GetGuid(3), r.GetGuid(4),
+            r.GetFieldValue<DateOnly>(5), r.GetDecimal(6), r.GetDecimal(7), r.GetDecimal(8), r.GetDecimal(9),
+            r.IsDBNull(10) ? null : r.GetString(10),
+            r.IsDBNull(11) ? null : r.GetGuid(11),
+            r.GetFieldValue<DateTimeOffset>(12),
+            r.GetBoolean(13));
     }
 
     public async Task<LoanDto> GetLoanByIdAsync(Guid loanId, CancellationToken cancellationToken)

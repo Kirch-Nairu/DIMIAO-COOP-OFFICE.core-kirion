@@ -606,14 +606,23 @@ export function LendingPage({ userRole }: { userRole: string }) {
             Originate loans under frozen policy snapshots, release net proceeds, inspect amortization schedules, collect payments, and manage arrears.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => setShowApply((prev) => !prev)}
-          className="inline-flex items-center gap-1.5 rounded bg-[#1E3A5F] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#162C49]"
-        >
-          <PlusCircle className="h-3.5 w-3.5" />
-          {showApply ? 'Close Application Form' : 'New Loan Application'}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <a
+            href="/api/v1/exports/loans-aging.csv"
+            download
+            className="inline-flex items-center gap-1.5 rounded border border-[#1E3A5F] px-3 py-2 text-xs font-semibold text-[#1E3A5F] hover:bg-[#EEF4FA]"
+          >
+            Export Loans Aging CSV
+          </a>
+          <button
+            type="button"
+            onClick={() => setShowApply((prev) => !prev)}
+            className="inline-flex items-center gap-1.5 rounded bg-[#1E3A5F] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#162C49]"
+          >
+            <PlusCircle className="h-3.5 w-3.5" />
+            {showApply ? 'Close Application Form' : 'New Loan Application'}
+          </button>
+        </div>
       </div>
 
       {notice ? <NoticeBanner tone={notice.tone} message={notice.text} onDismiss={() => setNotice(null)} /> : null}
