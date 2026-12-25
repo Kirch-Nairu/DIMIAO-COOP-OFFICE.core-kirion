@@ -227,20 +227,38 @@ function AuthGate({ onAuthenticated }: { onAuthenticated: (user: AuthUser) => vo
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-[#F7F7F5] p-4">
-      <div className="w-full max-w-md overflow-hidden rounded-lg border border-[#E2E5E9] bg-white shadow-sm">
+      <div className="w-full max-w-lg overflow-hidden rounded-xl border border-[#E2E5E9] bg-white shadow-sm">
         <div className="bg-[#1E3A5F] px-6 py-5 text-white">
-          <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-300">DiCoPro MPC · Local Office LAN</p>
-          <h1 className="mt-1 text-lg font-bold">
-            {isInitialized ? 'Cooperative Staff Sign In' : 'Initial Branch Administrator Setup'}
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-300">DiCoPro MPC · Local Office LAN</p>
+            {!isInitialized ? (
+              <span className="rounded-full bg-white/15 px-2.5 py-0.5 text-[10px] font-semibold text-white">
+                First-Time Setup
+              </span>
+            ) : null}
+          </div>
+          <h1 className="mt-1.5 text-lg font-bold">
+            {isInitialized ? 'Cooperative Staff Sign In' : 'Create Initial Branch Head Account'}
           </h1>
           <p className="mt-1 text-xs text-slate-200">
             {isInitialized
               ? 'Sign in with your cooperative staff credentials.'
-              : 'First-time office installation: create the initial Branch Head account.'}
+              : 'Welcome! Start by creating the primary Branch Head administrator for this office server.'}
           </p>
         </div>
 
         <div className="p-6">
+          {!isInitialized ? (
+            <div className="mb-5 rounded-lg border border-[#C5D4E6] bg-[#EEF4FA] p-3.5 text-xs text-[#1E3A5F]">
+              <p className="font-bold">How First-Time Setup Works (5 Minutes)</p>
+              <ol className="mt-1.5 list-decimal space-y-1 pl-4 text-[11px] text-[#2B4360]">
+                <li><strong>Create this admin account</strong> — becomes your Branch Head login.</li>
+                <li><strong>Follow the 6-Step Guided Setup</strong> — Office Profile, Modules, Policy Rules, Chart of Accounts &amp; Banks, Staff, and Cut-Off Import.</li>
+                <li><strong>Lock Opening Balances</strong> — once reconciled at ₱0.00 variance, daily cooperative operations unlock automatically.</li>
+              </ol>
+            </div>
+          ) : null}
+
           {error ? (
             <div role="alert" className="mb-4 rounded border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-800">
               {error}
@@ -292,12 +310,17 @@ function AuthGate({ onAuthenticated }: { onAuthenticated: (user: AuthUser) => vo
               <input
                 id="auth-password"
                 type="password"
-                placeholder="Enter password"
+                placeholder={!isInitialized ? 'At least 10 characters (e.g. mixed letters & numbers)' : 'Enter password'}
                 className="mt-1 w-full rounded border border-[#C9CFD7] px-3 py-2 text-sm"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 required
               />
+              {!isInitialized ? (
+                <p className="mt-1 text-[11px] text-[#596375]">
+                  Minimum 10 characters. You can add offline Google Authenticator MFA anytime after setup.
+                </p>
+              ) : null}
             </div>
 
             {mfaChallenge ? (
@@ -615,7 +638,7 @@ function AuthenticatedWorkspace() {
               path="/"
               element={
                 office && !isLive && hasRole(user.role, [ROLES.BranchHead, ROLES.Bookkeeper, ROLES.SystemAdmin]) ? (
-                  <SystemAdminPage userRole={user.role} />
+                  <SystemAdminPage userRole={user.role} focusSetup />
                 ) : (
                   <DashboardPage userRole={user.role} office={office} />
                 )
