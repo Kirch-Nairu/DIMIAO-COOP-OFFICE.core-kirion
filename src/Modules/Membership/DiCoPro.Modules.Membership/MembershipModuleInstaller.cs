@@ -160,7 +160,7 @@ public sealed class MembershipModuleInstaller : IModuleInstaller
             ALTER TABLE membership.member_activities ADD COLUMN IF NOT EXISTS remarks TEXT NULL;
 
             GRANT USAGE ON SCHEMA membership TO "{appRoleName}";
-            GRANT USAGE, SELECT ON SEQUENCE membership.member_code_seq TO "{appRoleName}";
+            GRANT USAGE, SELECT, UPDATE ON SEQUENCE membership.member_code_seq TO "{appRoleName}";
             GRANT SELECT, INSERT, UPDATE ON membership.members TO "{appRoleName}";
             GRANT SELECT, INSERT ON membership.seminars_trainings, membership.member_activities TO "{appRoleName}";
             REVOKE DELETE, TRUNCATE ON membership.members, membership.seminars_trainings, membership.member_activities FROM "{appRoleName}";

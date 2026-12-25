@@ -57,6 +57,39 @@ public sealed class MembershipService(
         if (string.IsNullOrWhiteSpace(command.MemberCode))
         {
             var office = await tenancyService.GetOfficeProfileAsync(cancellationToken);
+            var prefixUpper = office.MemberIdPrefix.Trim().ToUpperInvariant();
+
+            // Advance the sequence past any CSV-imported or explicitly-numbered codes matching this prefix
+            await using (var maxCmd = unitOfWork.Connection.CreateCommand())
+            {
+                maxCmd.Transaction = unitOfWork.CurrentTransaction;
+                maxCmd.CommandText = """
+                    SELECT COALESCE(MAX(CAST(substring(member_code FROM length(@prefix) + 1) AS BIGINT)), 0)
+                    FROM membership.members
+                    WHERE upper(member_code) LIKE @like
+                      AND substring(member_code FROM length(@prefix) + 1) ~ '^[0-9]+$';
+                    """;
+                maxCmd.Parameters.AddWithValue("prefix", prefixUpper);
+                maxCmd.Parameters.AddWithValue("like", prefixUpper + "%");
+                var maxExisting = Convert.ToInt64(await maxCmd.ExecuteScalarAsync(cancellationToken));
+
+                if (maxExisting > 0)
+                {
+                    await using var syncCmd = unitOfWork.Connection.CreateCommand();
+                    syncCmd.Transaction = unitOfWork.CurrentTransaction;
+                    syncCmd.CommandText = """
+                        SELECT setval(
+                            'membership.member_code_seq',
+                            GREATEST(@maxExisting, CASE WHEN is_called THEN last_value ELSE 0 END),
+                            true
+                        )
+                        FROM membership.member_code_seq;
+                        """;
+                    syncCmd.Parameters.AddWithValue("maxExisting", maxExisting);
+                    await syncCmd.ExecuteScalarAsync(cancellationToken);
+                }
+            }
+
             await using var seqCmd = unitOfWork.Connection.CreateCommand();
             seqCmd.Transaction = unitOfWork.CurrentTransaction;
             seqCmd.CommandText = "SELECT nextval('membership.member_code_seq');";

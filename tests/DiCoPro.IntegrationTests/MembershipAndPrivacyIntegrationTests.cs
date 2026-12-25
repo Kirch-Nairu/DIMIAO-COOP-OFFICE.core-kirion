@@ -64,7 +64,7 @@ public sealed class MembershipAndPrivacyIntegrationTests(DisposablePostgresFixtu
         Assert.DoesNotContain("09171234567", created.MaskedContactNumber);
         Assert.DoesNotContain("RSBSA-07-998877", created.MaskedNcfrsNumber);
 
-        // 2. Duplicate member code rejected (409 Conflict)
+        // 2. Duplicate member code rejected (409 Conflict); auto-generated code skips past imported/explicit codes cleanly
         var dup = await bhClient.PostAsJsonAsync("/api/v1/members", new
         {
             memberCode = "DCP-0001",
@@ -75,6 +75,19 @@ public sealed class MembershipAndPrivacyIntegrationTests(DisposablePostgresFixtu
             dateJoined = "2025-01-01"
         });
         Assert.Equal(HttpStatusCode.Conflict, dup.StatusCode);
+
+        var autoNextResp = await bhClient.PostAsJsonAsync("/api/v1/members", new
+        {
+            firstName = "AutoSeq",
+            lastName = "Member",
+            membershipType = MembershipTypes.Regular,
+            membershipStatus = MembershipStatuses.Active,
+            dateJoined = "2025-01-02"
+        });
+        Assert.Equal(HttpStatusCode.Created, autoNextResp.StatusCode);
+        var autoNext = await autoNextResp.Content.ReadFromJsonAsync<MemberSummaryDto>();
+        Assert.NotNull(autoNext);
+        Assert.Equal("DCP-0002", autoNext.MemberCode);
 
         // 3. Common view GET ALWAYS masks PII (even if query params are passed); POST /reveal-pii requires password + reason
         var maskedProfile = await cashierClient.GetFromJsonAsync<MemberProfileDto>($"/api/v1/members/{created.Id}");
