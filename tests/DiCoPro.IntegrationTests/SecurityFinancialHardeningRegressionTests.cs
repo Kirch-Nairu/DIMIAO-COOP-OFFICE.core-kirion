@@ -365,10 +365,18 @@ public sealed class SecurityFinancialHardeningRegressionTests(DisposablePostgres
         Assert.DoesNotContain("9876543", masked.EmergencyContactNo ?? "");
         Assert.DoesNotContain("Roberto", masked.SpouseNextOfKin ?? "");
 
-        // Authorized POST /reveal-pii returns all fields unmasked AND writes audit.pii_access_logs
+        // Wrong password rejected (401); password-confirmed POST /reveal-pii returns all fields unmasked AND writes audit.pii_access_logs
+        var badPwdReveal = await bhClient.PostAsJsonAsync($"/api/v1/members/{created.Id}/reveal-pii", new
+        {
+            reason = "Annual CDA member registry verification",
+            password = "WrongPassword123!"
+        });
+        Assert.Equal(HttpStatusCode.Unauthorized, badPwdReveal.StatusCode);
+
         var revealResp = await bhClient.PostAsJsonAsync($"/api/v1/members/{created.Id}/reveal-pii", new
         {
-            reason = "Annual CDA member registry verification"
+            reason = "Annual CDA member registry verification",
+            password = "StrongPassword123!"
         });
         Assert.Equal(HttpStatusCode.OK, revealResp.StatusCode);
         var unmasked = await revealResp.Content.ReadFromJsonAsync<MemberProfileDto>();

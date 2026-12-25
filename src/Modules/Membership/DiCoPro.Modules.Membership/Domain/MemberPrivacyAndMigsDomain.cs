@@ -63,8 +63,12 @@ public static class MemberPrivacyAndMigsDomain
     public static string? MaskPersonName(string? raw)
     {
         if (string.IsNullOrWhiteSpace(raw)) return null;
-        var words = raw.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        return string.Join(' ', words.Select(w => w.Length <= 1 ? "*" : $"{w[0]}***"));
+        var clean = raw.Trim();
+        var parenIdx = clean.IndexOf('(');
+        var namePart = parenIdx > 0 ? clean[..parenIdx].Trim() : clean;
+        var words = namePart.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var maskedName = string.Join(' ', words.Select(w => w.Length <= 1 ? "*" : $"{w[0]}***"));
+        return parenIdx > 0 ? $"{maskedName} (****)" : maskedName;
     }
 
     public static string? MaskFarmLocation(string? raw) =>

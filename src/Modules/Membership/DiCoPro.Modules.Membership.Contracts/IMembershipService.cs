@@ -175,7 +175,7 @@ public interface IMembershipService
     Task<MemberProfileDto> UpdateMemberAsync(Guid memberId, UpdateMemberCommand command, CancellationToken cancellationToken);
     Task<IReadOnlyList<MemberSummaryDto>> ListMembersAsync(string? search, string? status, int limit, CancellationToken cancellationToken);
     Task<(IReadOnlyList<MemberSummaryDto> Items, int TotalCount)> ListMembersPagedAsync(string? search, string? status, int page, int pageSize, CancellationToken cancellationToken);
-    Task<MemberProfileDto> GetMemberProfileAsync(Guid memberId, bool includeUnmaskedPii, string? piiAccessReason, CancellationToken cancellationToken);
+    Task<MemberProfileDto> GetMemberProfileAsync(Guid memberId, bool includeUnmaskedPii, string? piiAccessReason, CancellationToken cancellationToken, string? confirmingPassword = null);
     Task<MemberSummaryDto> GetMemberSummaryByIdAsync(Guid memberId, CancellationToken cancellationToken);
     Task<MemberSummaryDto?> FindMemberSummaryByCodeAsync(string memberCode, CancellationToken cancellationToken);
     Task<SeminarRecordDto> RecordSeminarAsync(

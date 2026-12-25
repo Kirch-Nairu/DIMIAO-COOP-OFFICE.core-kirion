@@ -379,24 +379,20 @@ public sealed class MembershipService(
         Guid memberId,
         bool includeUnmaskedPii,
         string? piiAccessReason,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? confirmingPassword = null)
     {
         actorContext.RequireAuthenticated();
         if (includeUnmaskedPii)
         {
-            actorContext.RequireRole(
-                CooperativeRoles.BranchHead,
-                CooperativeRoles.LoanOfficer,
-                CooperativeRoles.Bookkeeper,
-                CooperativeRoles.AuditOversight,
-                CooperativeRoles.SystemAdmin);
-
             if (string.IsNullOrWhiteSpace(piiAccessReason) || piiAccessReason.Trim().Length < 4)
             {
                 throw new DomainRuleException(
                     "PII_ACCESS_REASON_REQUIRED",
                     "RA 10173 control: an explicit business reason (min 4 characters) is required to view unmasked member PII.");
             }
+
+            await tenancyService.VerifyCurrentUserPasswordAsync(confirmingPassword ?? string.Empty, cancellationToken);
         }
 
         await unitOfWork.OpenAsync(cancellationToken);

@@ -590,6 +590,35 @@ public sealed class PlatformTenancyService(
         }
     }
 
+    public async Task VerifyCurrentUserPasswordAsync(string currentPassword, CancellationToken cancellationToken)
+    {
+        var actor = actorContext.RequireAuthenticated();
+        if (string.IsNullOrWhiteSpace(currentPassword))
+        {
+            throw new UnauthorizedAccessException("Your account password is required to uncover masked member details.");
+        }
+
+        await unitOfWork.OpenAsync(cancellationToken);
+        await using var cmd = unitOfWork.Connection.CreateCommand();
+        cmd.Transaction = unitOfWork.CurrentTransaction;
+        cmd.CommandText = "SELECT password_hash, is_active FROM platform.staff_users WHERE id = @id;";
+        cmd.Parameters.AddWithValue("id", actor.UserId);
+
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            PasswordHasher.RunConstantTimeDummyVerify(currentPassword);
+            throw new UnauthorizedAccessException("Active staff account not found.");
+        }
+
+        var passwordHash = reader.GetString(0);
+        var isActive = reader.GetBoolean(1);
+        if (!isActive || !PasswordHasher.VerifyPassword(currentPassword, passwordHash))
+        {
+            throw new UnauthorizedAccessException("Incorrect password. Enter your current login password to reveal member details.");
+        }
+    }
+
     public async Task LogoutAsync(CancellationToken cancellationToken)
     {
         var actor = actorContext.RequireAuthenticated();

@@ -154,6 +154,8 @@ export function MembershipPage({
   // Member 360° drawer state
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [piiReason, setPiiReason] = useState('');
+  const [piiPassword, setPiiPassword] = useState('');
+  const [piiModalError, setPiiModalError] = useState<string | null>(null);
   const [showPiiConfirmModal, setShowPiiConfirmModal] = useState(false);
   const [downloadingSoa, setDownloadingSoa] = useState(false);
   const [revealedProfile, setRevealedProfile] = useState<MemberProfile | null>(null);
@@ -208,7 +210,6 @@ export function MembershipPage({
   const [notice, setNotice] = useState<{ tone: 'info' | 'success' | 'error'; text: string } | null>(null);
 
   const canEditMember = hasRole(userRole, [ROLES.BranchHead, ROLES.Bookkeeper, ROLES.LoanOfficer, ROLES.SystemAdmin]);
-  const canRevealPii = hasRole(userRole, [ROLES.BranchHead, ROLES.Bookkeeper, ROLES.LoanOfficer, ROLES.AuditOversight, ROLES.SystemAdmin]);
   const canViewFinancials = hasRole(userRole, [ROLES.Cashier, ROLES.LoanOfficer, ROLES.Bookkeeper, ROLES.BranchHead, ROLES.AuditOversight, ROLES.SystemAdmin]);
   const canDownloadSoa = hasRole(userRole, [ROLES.LoanOfficer, ROLES.Bookkeeper, ROLES.BranchHead, ROLES.AuditOversight, ROLES.SystemAdmin]);
 
@@ -327,18 +328,26 @@ export function MembershipPage({
       if (!selectedId || piiReason.trim().length < 4) {
         return Promise.reject(new Error('Provide a brief business reason (at least 4 characters) before viewing full member details.'));
       }
+      if (!piiPassword) {
+        return Promise.reject(new Error('Enter your login password to confirm access to masked member details.'));
+      }
       return apiRequest<MemberProfile>(`/api/v1/members/${selectedId}/reveal-pii`, {
         method: 'POST',
-        body: JSON.stringify({ reason: piiReason.trim() }),
+        body: JSON.stringify({ reason: piiReason.trim(), password: piiPassword }),
       });
     },
     onSuccess: (unmasked) => {
       setRevealedProfile(unmasked);
       setPiiReason('');
+      setPiiPassword('');
+      setPiiModalError(null);
       setShowPiiConfirmModal(false);
       setNotice({ tone: 'info', text: `Full member details unlocked for ${currentUserFullName || currentUsername || formatRoleLabel(userRole)} and recorded in the RA 10173 PII Access Log.` });
     },
-    onError: (e: Error) => setNotice({ tone: 'error', text: e.message }),
+    onError: (e: Error) => {
+      setPiiPassword('');
+      setPiiModalError(e.message);
+    },
   });
 
   const handleDownloadSoaPdf = async () => {
@@ -857,15 +866,17 @@ export function MembershipPage({
                     Re-Mask Details
                   </button>
                 </div>
-              ) : canRevealPii ? (
+              ) : (
                 <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
                   <p className="text-[11px] text-[#2B4360]">
-                    Signed in as <strong>{currentUserFullName || currentUsername || formatRoleLabel(userRole)}</strong> ({formatRoleLabel(userRole)}) — <strong>authorized</strong> to view full birthdate, street address, phone, NCFRS #, and emergency contact.
+                    Common view masks birthdate, contact, email, street address, NCFRS #, farm location, and emergency contact. Confirm with your password as <strong>{currentUserFullName || currentUsername || formatRoleLabel(userRole)}</strong> to uncover.
                   </p>
                   <button
                     type="button"
                     onClick={() => {
                       setPiiReason('Member verification');
+                      setPiiPassword('');
+                      setPiiModalError(null);
                       setShowPiiConfirmModal(true);
                     }}
                     className="inline-flex items-center gap-1.5 rounded bg-[#1E3A5F] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#162C49]"
@@ -874,10 +885,6 @@ export function MembershipPage({
                     View Full Member Details
                   </button>
                 </div>
-              ) : (
-                <p className="mt-2 text-[11px] text-[#45566B]">
-                  Masked for <strong>{formatRoleLabel(userRole)}</strong> under RA 10173 least-privilege rules. Authorized roles: <strong>Branch Head, Loan Officer, Bookkeeper, Audit Oversight, System Admin</strong>.
-                </p>
               )}
             </div>
 
@@ -1222,17 +1229,33 @@ export function MembershipPage({
       <ModalDialog
         open={showPiiConfirmModal && Boolean(activeProfile)}
         title={`Confirm Access to Full Member Details — ${activeProfile?.memberCode ?? ''}`}
-        onClose={() => setShowPiiConfirmModal(false)}
+        onClose={() => {
+          setShowPiiConfirmModal(false);
+          setPiiPassword('');
+          setPiiModalError(null);
+        }}
       >
-        <div className="space-y-4 text-xs">
+        <form
+          className="space-y-4 text-xs"
+          onSubmit={(e) => {
+            e.preventDefault();
+            revealPiiMutation.mutate();
+          }}
+        >
           <div className="rounded-md border border-[#C5D4E6] bg-[#EEF4FA] p-3 text-[#1E3A5F]">
             <p className="font-bold">
               Confirming as: {currentUserFullName || currentUsername || formatRoleLabel(userRole)} ({formatRoleLabel(userRole)})
             </p>
             <p className="mt-1 text-[11px] text-[#2B4360]">
-              You are requesting unmasked personal information (birthdate, street address, phone, email, NCFRS #, farm location, emergency contact) for <strong>{activeProfile?.fullName}</strong>. Under RA 10173, this access is logged in the immutable Audit Trail.
+              Enter your login password to uncover the masked demographic &amp; agricultural profile for <strong>{activeProfile?.fullName}</strong>. Under RA 10173, this access is logged in the immutable Audit Trail.
             </p>
           </div>
+
+          {piiModalError ? (
+            <div role="alert" className="rounded border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-800">
+              {piiModalError}
+            </div>
+          ) : null}
 
           <div>
             <p className="font-semibold text-[#20252B]">Quick Reason</p>
@@ -1264,30 +1287,50 @@ export function MembershipPage({
               className="mt-1 w-full rounded border border-[#C9CFD7] px-3 py-2 text-xs"
               value={piiReason}
               onChange={(e) => setPiiReason(e.target.value)}
+              required
+            />
+          </div>
+
+          <div>
+            <label htmlFor="pii-password-modal" className="block font-semibold text-[#20252B]">
+              Your Account Password ({currentUsername || formatRoleLabel(userRole)}) *
+            </label>
+            <input
+              id="pii-password-modal"
+              type="password"
+              autoComplete="current-password"
+              placeholder="Re-enter your login password to uncover"
+              className="mt-1 w-full rounded border border-[#C9CFD7] px-3 py-2 text-xs"
+              value={piiPassword}
+              onChange={(e) => setPiiPassword(e.target.value)}
+              required
             />
           </div>
 
           <div className="flex justify-end gap-2 pt-1">
             <button
               type="button"
-              onClick={() => setShowPiiConfirmModal(false)}
+              onClick={() => {
+                setShowPiiConfirmModal(false);
+                setPiiPassword('');
+                setPiiModalError(null);
+              }}
               className="rounded border border-[#C9CFD7] px-3.5 py-1.5 font-semibold text-[#596375]"
             >
               Cancel
             </button>
             <button
-              type="button"
-              disabled={revealPiiMutation.isPending || piiReason.trim().length < 4}
-              onClick={() => revealPiiMutation.mutate()}
+              type="submit"
+              disabled={revealPiiMutation.isPending || piiReason.trim().length < 4 || !piiPassword}
               className="inline-flex items-center gap-1.5 rounded bg-[#1E3A5F] px-4 py-1.5 font-semibold text-white hover:bg-[#162C49] disabled:opacity-50"
             >
               <Unlock className="h-3.5 w-3.5" />
               {revealPiiMutation.isPending
-                ? 'Unlocking...'
+                ? 'Verifying...'
                 : `Confirm & Reveal as ${currentUsername || formatRoleLabel(userRole)}`}
             </button>
           </div>
-        </div>
+        </form>
       </ModalDialog>
     </div>
   );

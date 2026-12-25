@@ -67,6 +67,7 @@ public interface IPlatformTenancyService
     Task AdvanceOnboardingStateAsync(string targetState, DateOnly? cutOffDate, CancellationToken cancellationToken, Guid? cutoffPreparedByUserId = null);
     Task<AuthenticatedActor?> ValidateSessionTokenAsync(string rawSessionToken, CancellationToken cancellationToken);
     Task ChangeOwnPasswordAsync(string currentPassword, string newPassword, CancellationToken cancellationToken);
+    Task VerifyCurrentUserPasswordAsync(string currentPassword, CancellationToken cancellationToken);
 
     Task<IdempotencyClaimResult> TryClaimIdempotencyAsync(
         string idempotencyKey,

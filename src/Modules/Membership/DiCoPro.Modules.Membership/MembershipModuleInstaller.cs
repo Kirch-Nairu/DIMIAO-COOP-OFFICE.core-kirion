@@ -46,12 +46,13 @@ public sealed class MembershipModuleInstaller : IModuleInstaller
         group.MapPut("/{id:guid}", async (Guid id, UpdateMemberCommand cmd, MembershipService svc, CancellationToken ct) =>
             Results.Ok(await svc.UpdateMemberAsync(id, cmd, ct)));
 
-        group.MapGet("/{id:guid}", async (Guid id, bool? unmaskPii, string? reason, MembershipService svc, CancellationToken ct) =>
-            Results.Ok(await svc.GetMemberProfileAsync(id, unmaskPii ?? false, reason, ct)));
+        // Common view ALWAYS returns masked personal/demographic/agri fields while full names remain readable
+        group.MapGet("/{id:guid}", async (Guid id, MembershipService svc, CancellationToken ct) =>
+            Results.Ok(await svc.GetMemberProfileAsync(id, includeUnmaskedPii: false, piiAccessReason: null, ct)));
 
-        // Preferred RA 10173 PII reveal endpoint keeping business justification out of URL query strings
+        // Password-confirmed RA 10173 PII reveal endpoint available to any active authenticated staff member
         group.MapPost("/{id:guid}/reveal-pii", async (Guid id, RevealPiiRequest req, MembershipService svc, CancellationToken ct) =>
-            Results.Ok(await svc.GetMemberProfileAsync(id, includeUnmaskedPii: true, req.Reason, ct)));
+            Results.Ok(await svc.GetMemberProfileAsync(id, includeUnmaskedPii: true, req.Reason, ct, req.Password)));
 
         group.MapGet("/{id:guid}/seminars", async (Guid id, MembershipService svc, CancellationToken ct) =>
             Results.Ok(await svc.ListMemberSeminarsAsync(id, ct)));
@@ -170,7 +171,7 @@ public sealed class MembershipModuleInstaller : IModuleInstaller
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    public sealed record RevealPiiRequest(string Reason);
+    public sealed record RevealPiiRequest(string Reason, string Password);
     public sealed record RecordSeminarRequest(
         string SeminarTitle,
         string SeminarCategory,
