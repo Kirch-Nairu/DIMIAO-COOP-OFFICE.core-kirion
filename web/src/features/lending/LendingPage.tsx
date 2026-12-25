@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, Calculator, ChevronLeft, ChevronRight, FileText, PlusCircle, RefreshCw, RotateCcw, Search, XCircle } from 'lucide-react';
-import { apiRequest, apiRequestPaged, createIdempotencyKey, formatPhp, getManilaBusinessDate } from '../../shared/apiClient';
+import { apiRequest, apiRequestPaged, createIdempotencyKey, downloadPdfBlob, formatPhp, getManilaBusinessDate } from '../../shared/apiClient';
 import { EmptyState, MemberAutocomplete, ModalDialog, NoticeBanner, SlideOverDrawer, StatusBadge } from '../../shared/components';
 import { formatInterestMethod, formatLoanProduct, formatPercent, hasRole, ROLES } from '../../shared/coopLabels';
 
@@ -990,15 +990,24 @@ export function LendingPage({ userRole }: { userRole: string }) {
         onClose={() => setSelectedLoanId(null)}
         headerActions={
           selectedLoan && selectedLoan.releaseDate && canDownloadDisclosure ? (
-            <a
-              href={`/api/v1/documents/loans/${selectedLoan.id}/disclosure.pdf`}
-              target="_blank"
-              rel="noreferrer"
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  const saved = await downloadPdfBlob(
+                    `/api/v1/documents/loans/${selectedLoan.id}/disclosure.pdf`,
+                    `${selectedLoan.loanNo}-disclosure.pdf`,
+                  );
+                  setNotice({ tone: 'success', text: `Downloaded ${saved}.` });
+                } catch (e) {
+                  setNotice({ tone: 'error', text: e instanceof Error ? e.message : 'Unable to generate Loan Disclosure PDF.' });
+                }
+              }}
               className="inline-flex items-center gap-1.5 rounded bg-[#1E3A5F] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#162C49]"
             >
               <FileText className="h-3.5 w-3.5" />
               Disclosure PDF
-            </a>
+            </button>
           ) : null
         }
       >

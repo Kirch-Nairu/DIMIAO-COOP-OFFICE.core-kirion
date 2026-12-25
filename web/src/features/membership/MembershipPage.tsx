@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Award, ChevronLeft, ChevronRight, FileText, Lock, Pencil, Search, Sprout, Unlock, UserPlus } from 'lucide-react';
-import { apiRequest, apiRequestPaged, formatPhp, getManilaBusinessDate } from '../../shared/apiClient';
+import { apiRequest, apiRequestPaged, downloadPdfBlob, formatPhp, getManilaBusinessDate } from '../../shared/apiClient';
 import { EmptyState, ModalDialog, NoticeBanner, SlideOverDrawer, StatusBadge } from '../../shared/components';
-import { formatLoanProduct, hasRole, ROLES } from '../../shared/coopLabels';
+import { formatLoanProduct, formatRoleLabel, hasRole, ROLES } from '../../shared/coopLabels';
 
 interface MemberSummary {
   id: string;
@@ -111,7 +111,15 @@ interface MemberActivity {
   remarks: string | null;
 }
 
-export function MembershipPage({ userRole }: { userRole: string }) {
+export function MembershipPage({
+  userRole,
+  currentUserFullName,
+  currentUsername,
+}: {
+  userRole: string;
+  currentUserFullName?: string;
+  currentUsername?: string;
+}) {
   const qc = useQueryClient();
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
@@ -146,6 +154,8 @@ export function MembershipPage({ userRole }: { userRole: string }) {
   // Member 360° drawer state
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [piiReason, setPiiReason] = useState('');
+  const [showPiiConfirmModal, setShowPiiConfirmModal] = useState(false);
+  const [downloadingSoa, setDownloadingSoa] = useState(false);
   const [revealedProfile, setRevealedProfile] = useState<MemberProfile | null>(null);
   const [seminarTitle, setSeminarTitle] = useState('');
   const [seminarCategory, setSeminarCategory] = useState('Cooperative Governance');
@@ -314,8 +324,8 @@ export function MembershipPage({ userRole }: { userRole: string }) {
 
   const revealPiiMutation = useMutation({
     mutationFn: () => {
-      if (!selectedId || !piiReason.trim()) {
-        return Promise.reject(new Error('Provide a documented business reason before revealing RA 10173 PII.'));
+      if (!selectedId || piiReason.trim().length < 4) {
+        return Promise.reject(new Error('Provide a brief business reason (at least 4 characters) before viewing full member details.'));
       }
       return apiRequest<MemberProfile>(`/api/v1/members/${selectedId}/reveal-pii`, {
         method: 'POST',
@@ -325,10 +335,27 @@ export function MembershipPage({ userRole }: { userRole: string }) {
     onSuccess: (unmasked) => {
       setRevealedProfile(unmasked);
       setPiiReason('');
-      setNotice({ tone: 'info', text: 'Full RA 10173 PII revealed and recorded in the immutable PII Access Log.' });
+      setShowPiiConfirmModal(false);
+      setNotice({ tone: 'info', text: `Full member details unlocked for ${currentUserFullName || currentUsername || formatRoleLabel(userRole)} and recorded in the RA 10173 PII Access Log.` });
     },
     onError: (e: Error) => setNotice({ tone: 'error', text: e.message }),
   });
+
+  const handleDownloadSoaPdf = async () => {
+    if (!selectedId) return;
+    setDownloadingSoa(true);
+    try {
+      const savedName = await downloadPdfBlob(
+        `/api/v1/documents/members/${selectedId}/soa.pdf`,
+        `${activeProfile?.memberCode ?? 'member'}-soa.pdf`,
+      );
+      setNotice({ tone: 'success', text: `Downloaded ${savedName}.` });
+    } catch (e) {
+      setNotice({ tone: 'error', text: e instanceof Error ? e.message : 'Unable to generate Member SOA PDF.' });
+    } finally {
+      setDownloadingSoa(false);
+    }
+  };
 
   const updateMemberMutation = useMutation({
     mutationFn: () => {
@@ -786,15 +813,15 @@ export function MembershipPage({ userRole }: { userRole: string }) {
               </button>
             ) : null}
             {selectedId && canDownloadSoa ? (
-              <a
-                href={`/api/v1/documents/members/${selectedId}/soa.pdf`}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1.5 rounded bg-[#1E3A5F] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#162C49]"
+              <button
+                type="button"
+                disabled={downloadingSoa}
+                onClick={() => void handleDownloadSoaPdf()}
+                className="inline-flex items-center gap-1.5 rounded bg-[#1E3A5F] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#162C49] disabled:opacity-50"
               >
                 <FileText className="h-3.5 w-3.5" />
-                Member SOA PDF
-              </a>
+                {downloadingSoa ? 'Generating PDF...' : 'Member SOA PDF'}
+              </button>
             ) : null}
           </div>
         }
@@ -802,7 +829,7 @@ export function MembershipPage({ userRole }: { userRole: string }) {
         {activeProfile ? (
           <div className="space-y-5">
             {/* RA 10173 PII Protection Panel at TOP of Drawer */}
-            <div className="rounded-md border border-[#C5D4E6] bg-[#EEF4FA] p-3.5">
+            <div className={`rounded-md border p-3.5 ${activeProfile.piiUnmasked ? 'border-amber-300 bg-amber-50' : 'border-[#C5D4E6] bg-[#EEF4FA]'}`}>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   {activeProfile.piiUnmasked ? (
@@ -811,30 +838,47 @@ export function MembershipPage({ userRole }: { userRole: string }) {
                     <Lock className="h-4 w-4 text-[#1E3A5F]" />
                   )}
                   <span className="text-xs font-bold text-[#1E3A5F]">
-                    RA 10173 Data Privacy — {activeProfile.piiUnmasked ? 'Unmasked (Audit Logged)' : 'Sensitive Fields Masked'}
+                    RA 10173 Data Privacy — {activeProfile.piiUnmasked ? 'Full Details Unlocked (Audit Logged)' : 'Sensitive Personal Details Masked'}
                   </span>
                 </div>
                 <StatusBadge status={activeProfile.membershipStatus} />
               </div>
 
-              {!activeProfile.piiUnmasked && canRevealPii ? (
-                <div className="mt-2.5 flex flex-wrap gap-2">
-                  <input
-                    placeholder="Documented business reason (e.g. Loan evaluation, CDA check)"
-                    className="flex-1 min-w-[200px] rounded border border-[#C9CFD7] bg-white px-2.5 py-1.5 text-xs"
-                    value={piiReason}
-                    onChange={(e) => setPiiReason(e.target.value)}
-                  />
+              {activeProfile.piiUnmasked ? (
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-900">
+                  <span>
+                    Viewing full details as <strong>{currentUserFullName || currentUsername || formatRoleLabel(userRole)}</strong> ({formatRoleLabel(userRole)}). Access recorded in the Audit Trail.
+                  </span>
                   <button
                     type="button"
-                    disabled={revealPiiMutation.isPending || !piiReason.trim()}
-                    onClick={() => revealPiiMutation.mutate()}
-                    className="rounded bg-[#1E3A5F] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#162C49] disabled:opacity-50"
+                    onClick={() => setRevealedProfile(null)}
+                    className="rounded border border-amber-700 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
                   >
-                    {revealPiiMutation.isPending ? 'Logging...' : 'Reveal PII (Audited)'}
+                    Re-Mask Details
                   </button>
                 </div>
-              ) : null}
+              ) : canRevealPii ? (
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-[11px] text-[#2B4360]">
+                    Signed in as <strong>{currentUserFullName || currentUsername || formatRoleLabel(userRole)}</strong> ({formatRoleLabel(userRole)}) — <strong>authorized</strong> to view full birthdate, street address, phone, NCFRS #, and emergency contact.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPiiReason('Member verification');
+                      setShowPiiConfirmModal(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded bg-[#1E3A5F] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#162C49]"
+                  >
+                    <Unlock className="h-3.5 w-3.5" />
+                    View Full Member Details
+                  </button>
+                </div>
+              ) : (
+                <p className="mt-2 text-[11px] text-[#45566B]">
+                  Masked for <strong>{formatRoleLabel(userRole)}</strong> under RA 10173 least-privilege rules. Authorized roles: <strong>Branch Head, Loan Officer, Bookkeeper, Audit Oversight, System Admin</strong>.
+                </p>
+              )}
             </div>
 
             {/* Financial & MIGS 360° Strip */}
@@ -1169,6 +1213,78 @@ export function MembershipPage({ userRole }: { userRole: string }) {
               className="rounded bg-[#1E3A5F] px-4 py-1.5 font-semibold text-white hover:bg-[#162C49] disabled:opacity-50"
             >
               {updateMemberMutation.isPending ? 'Saving...' : 'Save Member Profile'}
+            </button>
+          </div>
+        </div>
+      </ModalDialog>
+
+      {/* RA 10173 Member Details Confirmation Modal */}
+      <ModalDialog
+        open={showPiiConfirmModal && Boolean(activeProfile)}
+        title={`Confirm Access to Full Member Details — ${activeProfile?.memberCode ?? ''}`}
+        onClose={() => setShowPiiConfirmModal(false)}
+      >
+        <div className="space-y-4 text-xs">
+          <div className="rounded-md border border-[#C5D4E6] bg-[#EEF4FA] p-3 text-[#1E3A5F]">
+            <p className="font-bold">
+              Confirming as: {currentUserFullName || currentUsername || formatRoleLabel(userRole)} ({formatRoleLabel(userRole)})
+            </p>
+            <p className="mt-1 text-[11px] text-[#2B4360]">
+              You are requesting unmasked personal information (birthdate, street address, phone, email, NCFRS #, farm location, emergency contact) for <strong>{activeProfile?.fullName}</strong>. Under RA 10173, this access is logged in the immutable Audit Trail.
+            </p>
+          </div>
+
+          <div>
+            <p className="font-semibold text-[#20252B]">Quick Reason</p>
+            <div className="mt-1.5 flex flex-wrap gap-1.5">
+              {['Member verification', 'Loan evaluation', 'Profile update', 'CDA / Audit review'].map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => setPiiReason(preset)}
+                  className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                    piiReason === preset
+                      ? 'border-[#1E3A5F] bg-[#1E3A5F] text-white'
+                      : 'border-[#C9CFD7] bg-white text-[#1E3A5F] hover:bg-[#EEF4FA]'
+                  }`}
+                >
+                  {preset}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <label htmlFor="pii-reason-modal" className="block font-semibold text-[#20252B]">
+              Documented Business Reason *
+            </label>
+            <input
+              id="pii-reason-modal"
+              placeholder="e.g. Member verification at office counter"
+              className="mt-1 w-full rounded border border-[#C9CFD7] px-3 py-2 text-xs"
+              value={piiReason}
+              onChange={(e) => setPiiReason(e.target.value)}
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => setShowPiiConfirmModal(false)}
+              className="rounded border border-[#C9CFD7] px-3.5 py-1.5 font-semibold text-[#596375]"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={revealPiiMutation.isPending || piiReason.trim().length < 4}
+              onClick={() => revealPiiMutation.mutate()}
+              className="inline-flex items-center gap-1.5 rounded bg-[#1E3A5F] px-4 py-1.5 font-semibold text-white hover:bg-[#162C49] disabled:opacity-50"
+            >
+              <Unlock className="h-3.5 w-3.5" />
+              {revealPiiMutation.isPending
+                ? 'Unlocking...'
+                : `Confirm & Reveal as ${currentUsername || formatRoleLabel(userRole)}`}
             </button>
           </div>
         </div>

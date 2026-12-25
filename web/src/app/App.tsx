@@ -644,7 +644,7 @@ function AuthenticatedWorkspace() {
                 )
               }
             />
-            <Route path="/members" element={<MembershipPage userRole={user.role} />} />
+            <Route path="/members" element={<MembershipPage userRole={user.role} currentUserFullName={user.fullName} currentUsername={user.username} />} />
             <Route path="/capital" element={<CapitalDepositsPage userRole={user.role} />} />
             <Route path="/lending" element={<LendingPage userRole={user.role} />} />
             <Route path="/commercial" element={<CommercialDocumentsPage userRole={user.role} />} />

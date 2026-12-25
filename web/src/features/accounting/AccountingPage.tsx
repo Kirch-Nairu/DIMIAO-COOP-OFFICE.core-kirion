@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { BookOpen, CheckCircle2, Eye, FileSpreadsheet, FileText, ListTree, Lock, Plus, RotateCcw, Scale, Trash2 } from 'lucide-react';
-import { apiRequest, createIdempotencyKey, formatPhp, getManilaBusinessDate } from '../../shared/apiClient';
+import { apiRequest, createIdempotencyKey, downloadPdfBlob, formatPhp, getManilaBusinessDate } from '../../shared/apiClient';
 import { EmptyState, ModalDialog, NoticeBanner, StatusBadge } from '../../shared/components';
 import { hasRole, ROLES } from '../../shared/coopLabels';
 
@@ -469,15 +469,21 @@ export function AccountingPage({ onboardingState, userRole }: { onboardingState?
             <FileSpreadsheet className="h-3.5 w-3.5" />
             Export Trial Balance CSV
           </a>
-          <a
-            href="/api/v1/documents/trial-balance.pdf"
-            target="_blank"
-            rel="noreferrer"
+          <button
+            type="button"
+            onClick={async () => {
+              try {
+                const saved = await downloadPdfBlob('/api/v1/documents/trial-balance.pdf', 'trial-balance.pdf');
+                setNotice({ tone: 'success', text: `Downloaded ${saved}.` });
+              } catch (e) {
+                setNotice({ tone: 'error', text: e instanceof Error ? e.message : 'Unable to generate Trial Balance PDF.' });
+              }
+            }}
             className="inline-flex items-center gap-1.5 rounded bg-[#1E3A5F] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#162C49]"
           >
             <FileText className="h-3.5 w-3.5" />
             Download Trial Balance PDF
-          </a>
+          </button>
         </div>
       </div>
 
