@@ -9,5 +9,7 @@
 | `W-003` | CODE WRITER | `feat/dicopro-core-system` | `92922c446639884af57970b5a07b4ce0178824bb` | Final surgical MFA/deadlock/Dev CLI rework (`66a9e68c`) | `W-002` | `INTEGRATED` | Accepted (`PASS` x2 + 35/35 PG16); merged `main@c276b6d9` | 5 |
 | `W-004` | CODE WRITER | `feat/cooperative-ux-overhaul` | `c97c74fe055244723f91900242e4ad48e44bddaf` | Cooperative Office UX Overhaul + 2 read-only RBAC endpoints (`051a2750`) | `W-003` | `INTEGRATED` | Finalized by `W-005`; merged `main@774c3caf` | 6 |
 | `W-005` | CODE WRITER | `feat/cooperative-ux-overhaul` | `051a275077d254492edfccf2055199ce8daa3de9` | Frontend Architecture Conformance & RBAC/Sign-In Polish (`6a50e203`) | `W-004` | `INTEGRATED` | Accepted (`PASS` + 36/36 PG16 + Live Multi-Role Browser UAT); merged `main@774c3caf` | 7 |
+| `W-006` | CODE WRITER | `feat/pre-production-completeness` | `a778814d2710003a68c031669833812c4db0823f` | Pre-Production Completeness `M1`–`M4` (`9fac370d`) | `W-005` | `INTEGRATED` | Reworked by `W-007`; merged `main@2614a4c6` | 8 |
+| `W-007` | CODE WRITER | `feat/pre-production-completeness` | `9fac370d4f35cb863a62c1ff70e488d42846b0c4` | `RISK-4` parity/privilege/RBAC hardening (`80049998`) + live UAT progressive onboarding, PDF download, password-confirmed PII & sequence sync (`f8de8b60`) | `W-006` | `INTEGRATED` | Accepted (`PASS` x2 + 49/49 PG16 + 5-Role Business Day Simulation); merged `main@2614a4c6` | 9 |
 
 Allowed statuses: `PLANNED`, `ACTIVE`, `BLOCKED`, `CANDIDATE_READY`, `ACCEPTED`, `REJECTED`, `QUARANTINED`, `INTEGRATED`.
