@@ -7,6 +7,8 @@ public static class LoanStatuses
     public const string Active = "ACTIVE";
     public const string PastDue = "PAST_DUE";
     public const string Restructured = "RESTRUCTURED";
+    public const string UnderCollection = "UNDER_COLLECTION";
+    public const string WrittenOff = "WRITTEN_OFF";
     public const string PaidOff = "PAID_OFF";
     public const string Rejected = "REJECTED";
 }
@@ -33,7 +35,14 @@ public sealed record LoanDto(
     DateOnly? ReleaseDate,
     DateOnly? MaturityDate,
     Guid? ReleaseJournalEntryId,
-    DateTimeOffset CreatedAtUtc);
+    DateTimeOffset CreatedAtUtc,
+    string? PnRef = null,
+    IReadOnlyList<string>? CoMakers = null,
+    string? CollateralNotes = null,
+    string? PaymentMethod = null,
+    decimal OtherCharges = 0m,
+    DateOnly? LastFollowUpDate = null,
+    string? FollowUpNotes = null);
 
 public sealed record LoanInstallmentDto(
     Guid Id,
@@ -62,7 +71,8 @@ public sealed record LoanPaymentDto(
     decimal PrincipalAllocated,
     string? OrRef,
     Guid? JournalEntryId,
-    DateTimeOffset RecordedAtUtc);
+    DateTimeOffset RecordedAtUtc,
+    bool IsReversed = false);
 
 public sealed record ApplyLoanCommand(
     Guid MemberId,
@@ -70,7 +80,35 @@ public sealed record ApplyLoanCommand(
     decimal PrincipalAmount,
     int? TermMonths,
     string Purpose,
-    DateOnly? ApplicationDate = null);
+    DateOnly? ApplicationDate = null,
+    IReadOnlyList<string>? CoMakers = null,
+    string? CollateralNotes = null,
+    string? PaymentMethod = null,
+    decimal OtherCharges = 0m);
+
+public sealed record EarlyPayoffQuoteDto(
+    Guid LoanId,
+    string LoanNo,
+    DateOnly PayoffDate,
+    string EarlyPayoffMode,
+    decimal RemainingPrincipal,
+    decimal AccruedInterestDue,
+    decimal UnearnedInterestRebated,
+    decimal UnpaidPenalties,
+    decimal TotalPayoffAmount);
+
+public sealed record LoanPaymentReversalRequestDto(
+    Guid Id,
+    Guid PaymentId,
+    Guid LoanId,
+    DateOnly BusinessDate,
+    string Reason,
+    string Status,
+    Guid PreparedByUserId,
+    Guid? ApprovedByUserId,
+    Guid? ReversalJournalEntryId,
+    DateTimeOffset CreatedAtUtc,
+    DateTimeOffset? DecidedAtUtc);
 
 public sealed record LoanDashboardStatsDto(
     int ActiveLoanCount,
@@ -81,12 +119,32 @@ public sealed record LoanDashboardStatsDto(
     decimal PastDueTotalAmount,
     int PendingPenaltyCount);
 
+/// <summary>
+/// Acyclic read-only lookup for CapitalDeposits to inspect member loan obligations and held savings retentions
+/// without introducing a DI circular dependency with ILendingService.
+/// </summary>
+public interface IMemberLoanObligationLookup
+{
+    Task<decimal> GetMemberActiveLoanPrincipalAsync(Guid memberId, CancellationToken cancellationToken);
+    Task<decimal> GetMemberHeldSavingsRetentionAmountAsync(Guid memberId, CancellationToken cancellationToken);
+}
+
 public interface ILendingService
 {
     Task<LoanDto> ApplyLoanAsync(ApplyLoanCommand command, CancellationToken cancellationToken);
     Task<LoanDto> ApproveLoanAsync(Guid loanId, CancellationToken cancellationToken);
-    Task<LoanDto> ReleaseLoanAsync(Guid loanId, Guid cashBankAccountId, DateOnly releaseDate, string? cvRef, CancellationToken cancellationToken);
+    Task<LoanDto> RejectLoanAsync(Guid loanId, string reason, CancellationToken cancellationToken);
+    Task<LoanDto> ReleaseLoanAsync(Guid loanId, Guid cashBankAccountId, DateOnly releaseDate, string? cvRef, CancellationToken cancellationToken, string? pnRef = null);
     Task<LoanPaymentDto> RecordLoanPaymentAsync(Guid loanId, Guid cashBankAccountId, DateOnly businessDate, decimal amount, string? orRef, CancellationToken cancellationToken);
+    Task<EarlyPayoffQuoteDto> GetEarlyPayoffQuoteAsync(Guid loanId, DateOnly payoffDate, CancellationToken cancellationToken);
+    Task<LoanPaymentDto> SettleEarlyFullPayoffAsync(Guid loanId, Guid cashBankAccountId, DateOnly payoffDate, string? orRef, CancellationToken cancellationToken);
+    Task<LoanDto> MarkLoanUnderCollectionAsync(Guid loanId, string? notes, CancellationToken cancellationToken);
+    Task<LoanDto> UpdateLoanFollowUpAsync(Guid loanId, DateOnly followUpDate, string notes, CancellationToken cancellationToken);
+    Task<LoanDto> WriteOffLoanAsync(Guid loanId, DateOnly businessDate, string boardResolutionRef, string reason, CancellationToken cancellationToken);
+    Task<LoanPaymentReversalRequestDto> RequestLoanPaymentReversalAsync(Guid loanId, Guid paymentId, DateOnly businessDate, string reason, CancellationToken cancellationToken);
+    Task<LoanPaymentReversalRequestDto> ApproveLoanPaymentReversalAsync(Guid loanId, Guid paymentId, CancellationToken cancellationToken);
+    Task<IReadOnlyList<LoanPaymentReversalRequestDto>> ListLoanPaymentReversalsAsync(string? status, CancellationToken cancellationToken);
+    Task<(LoanDto UpdatedLoan, decimal PrincipalApplied)> ApplyCapitalDebtOffsetInActiveTxAsync(Guid loanId, decimal offsetAmount, CancellationToken cancellationToken);
     Task<LoanDto> PostOpeningLoanInActiveTxAsync(
         Guid memberId,
         string loanNo,

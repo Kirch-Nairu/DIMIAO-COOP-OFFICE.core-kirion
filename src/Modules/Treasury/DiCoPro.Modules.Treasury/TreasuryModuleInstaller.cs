@@ -54,6 +54,16 @@ public sealed class TreasuryModuleInstaller : IModuleInstaller
                 req.Amount, req.SlipRef, req.Remarks ?? string.Empty, ct);
             return Results.Created("/api/v1/treasury/transfers", new { outTx, inTx, journalEntryId = jvId });
         });
+
+        group.MapGet("/reversals", async (string? status, TreasuryService svc, CancellationToken ct) =>
+            Results.Ok(await svc.ListTransactionReversalsAsync(status, ct)));
+
+        group.MapPost("/transactions/{id:guid}/reverse-request", async (Guid id, ReverseTreasuryTxRequest req, TreasuryService svc, IBusinessClock clock, CancellationToken ct) =>
+            Results.Created($"/api/v1/treasury/transactions/{id}/reverse-request", await svc.RequestTransactionReversalAsync(
+                id, req.BusinessDate ?? clock.BusinessDate, req.Reason, ct)));
+
+        group.MapPost("/transactions/{id:guid}/approve", async (Guid id, TreasuryService svc, CancellationToken ct) =>
+            Results.Ok(await svc.ApproveTransactionReversalAsync(id, ct)));
     }
 
     public async Task EnsureSchemaAsync(NpgsqlConnection migrationConnection, string appRoleName, CancellationToken cancellationToken)
@@ -95,12 +105,29 @@ public sealed class TreasuryModuleInstaller : IModuleInstaller
 
             CREATE INDEX IF NOT EXISTS ix_cash_tx_account ON treasury.cash_transactions (cash_bank_account_id, business_date DESC);
 
+            CREATE TABLE IF NOT EXISTS treasury.transaction_reversal_requests (
+                id UUID PRIMARY KEY,
+                transaction_id UUID NOT NULL REFERENCES treasury.cash_transactions(id),
+                business_date DATE NOT NULL,
+                reason TEXT NOT NULL,
+                status TEXT NOT NULL CHECK (status IN ('PENDING_APPROVAL', 'APPROVED', 'REJECTED')),
+                prepared_by_user_id UUID NOT NULL,
+                approved_by_user_id UUID NULL,
+                reversal_journal_entry_id UUID NULL,
+                created_at_utc TIMESTAMPTZ NOT NULL,
+                decided_at_utc TIMESTAMPTZ NULL
+            );
+
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_treasury_tx_rev_active
+                ON treasury.transaction_reversal_requests (transaction_id)
+                WHERE status IN ('PENDING_APPROVAL', 'APPROVED');
+
             GRANT USAGE ON SCHEMA treasury TO "{appRoleName}";
             GRANT USAGE, SELECT ON SEQUENCE treasury.cash_tx_seq TO "{appRoleName}";
-            GRANT SELECT, INSERT, UPDATE ON treasury.cash_bank_accounts TO "{appRoleName}";
+            GRANT SELECT, INSERT, UPDATE ON treasury.cash_bank_accounts, treasury.transaction_reversal_requests TO "{appRoleName}";
             GRANT SELECT, INSERT ON treasury.cash_transactions TO "{appRoleName}";
             REVOKE UPDATE, DELETE, TRUNCATE ON treasury.cash_transactions FROM "{appRoleName}";
-            REVOKE DELETE, TRUNCATE ON treasury.cash_bank_accounts FROM "{appRoleName}";
+            REVOKE DELETE, TRUNCATE ON treasury.cash_bank_accounts, treasury.transaction_reversal_requests FROM "{appRoleName}";
             """;
 
         await using var cmd = migrationConnection.CreateCommand();
@@ -111,4 +138,5 @@ public sealed class TreasuryModuleInstaller : IModuleInstaller
     public sealed record RecordReceiptRequest(Guid CashBankAccountId, DateOnly? BusinessDate, decimal Amount, string CreditSystemRole, string CounterpartyName, string Description, string? OrRef);
     public sealed record RecordDisbursementRequest(Guid CashBankAccountId, DateOnly? BusinessDate, decimal Amount, string DebitSystemRole, string PayeeName, string Description, string? CvRef);
     public sealed record RecordTransferRequest(Guid FromAccountId, Guid ToAccountId, DateOnly? BusinessDate, decimal Amount, string? SlipRef, string? Remarks);
+    public sealed record ReverseTreasuryTxRequest(DateOnly? BusinessDate, string Reason);
 }

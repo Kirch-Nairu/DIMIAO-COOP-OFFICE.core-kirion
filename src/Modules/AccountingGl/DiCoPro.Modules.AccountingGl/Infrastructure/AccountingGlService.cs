@@ -146,6 +146,68 @@ public sealed class AccountingGlService(
     public Task<JournalEntryDto> PostOperationalEntryInActiveTxAsync(PostJournalCommand command, CancellationToken cancellationToken) =>
         InsertJournalInActiveTxAsync(command, forceDraft: false, reversesJournalId: null, cancellationToken);
 
+    public async Task<JournalEntryDto> ReverseJournalEntryInActiveTxAsync(
+        Guid originalJournalEntryId,
+        DateOnly businessDate,
+        string reason,
+        CancellationToken cancellationToken)
+    {
+        actorContext.RequireAuthenticated();
+        var (original, _) = await GetJournalForUpdateAsync(originalJournalEntryId, cancellationToken);
+        if (original.Status == "REVERSED")
+        {
+            throw new ConflictOperationException("JOURNAL_ALREADY_REVERSED", $"Journal '{original.VoucherNo}' has already been reversed.");
+        }
+
+        if (original.Status != "POSTED")
+        {
+            throw new DomainRuleException("JOURNAL_NOT_POSTED", $"Journal '{original.VoucherNo}' is in status '{original.Status}' and must be POSTED before coordinated reversal.");
+        }
+
+        var mirrorLines = new List<JournalLineInput>();
+        await using (var lineCmd = unitOfWork.Connection.CreateCommand())
+        {
+            lineCmd.Transaction = unitOfWork.CurrentTransaction;
+            lineCmd.CommandText = """
+                SELECT account_id, member_id, loan_id, debit, credit, memo
+                FROM accounting.journal_lines
+                WHERE journal_entry_id = @jeid
+                ORDER BY line_no ASC;
+                """;
+            lineCmd.Parameters.AddWithValue("jeid", original.Id);
+            await using var r = await lineCmd.ExecuteReaderAsync(cancellationToken);
+            while (await r.ReadAsync(cancellationToken))
+            {
+                mirrorLines.Add(new JournalLineInput(
+                    r.GetGuid(0),
+                    null,
+                    r.GetDecimal(4),
+                    r.GetDecimal(3),
+                    r.IsDBNull(1) ? null : r.GetGuid(1),
+                    r.IsDBNull(2) ? null : r.GetGuid(2),
+                    $"Reversal of {original.VoucherNo}: {(r.IsDBNull(5) ? reason : r.GetString(5))}"));
+            }
+        }
+
+        await using (var markCmd = unitOfWork.Connection.CreateCommand())
+        {
+            markCmd.Transaction = unitOfWork.CurrentTransaction;
+            markCmd.CommandText = "UPDATE accounting.journal_entries SET status = 'REVERSED' WHERE id = @id;";
+            markCmd.Parameters.AddWithValue("id", original.Id);
+            await markCmd.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        return await InsertJournalInActiveTxAsync(new PostJournalCommand(
+            businessDate,
+            $"REVERSAL of {original.VoucherNo}: {reason.Trim()}",
+            original.SourceModule,
+            $"{original.SourceEventType}Reversal",
+            $"REV-{original.Id}",
+            mirrorLines,
+            ForcePosted: true,
+            AllowDraftStagingByPolicy: false), forceDraft: false, reversesJournalId: original.Id, cancellationToken);
+    }
+
     private async Task<JournalEntryDto> InsertJournalInActiveTxAsync(
         PostJournalCommand command,
         bool forceDraft,

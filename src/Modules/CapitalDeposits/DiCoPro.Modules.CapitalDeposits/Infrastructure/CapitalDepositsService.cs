@@ -2,7 +2,9 @@ using DiCoPro.BuildingBlocks;
 using DiCoPro.Modules.AccountingGl.Contracts;
 using DiCoPro.Modules.AuditPrivacy.Contracts;
 using DiCoPro.Modules.CapitalDeposits.Contracts;
+using DiCoPro.Modules.CommercialPatronage.Contracts;
 using DiCoPro.Modules.Documents.Contracts;
+using DiCoPro.Modules.Lending.Contracts;
 using DiCoPro.Modules.Membership.Contracts;
 using DiCoPro.Modules.PlatformTenancy.Contracts;
 using DiCoPro.Modules.PolicyRules.Contracts;
@@ -18,6 +20,8 @@ public sealed class CapitalDepositsService(
     IPlatformTenancyService tenancyService,
     IPolicyRulesService policyService,
     IMembershipService membershipService,
+    IMemberLoanObligationLookup loanObligationLookup,
+    IMemberTradeArLookup tradeArLookup,
     ITreasuryService treasuryService,
     IAccountingGlService accountingGl,
     IPhysicalSerialRegistryService serialRegistry,
@@ -47,6 +51,13 @@ public sealed class CapitalDepositsService(
         try
         {
             var member = await membershipService.GetMemberSummaryByIdAsync(memberId, cancellationToken);
+            if (member.MembershipStatus is MembershipStatuses.Withdrawn or MembershipStatuses.Deceased)
+            {
+                throw new DomainRuleException(
+                    "TERMINATED_MEMBER_DEPOSIT_BLOCKED",
+                    $"Cannot post {normalizedType} deposit for member '{member.MemberCode}' with status '{member.MembershipStatus}'.");
+            }
+
             var treasuryAcct = await treasuryService.GetAccountByIdAsync(cashBankAccountId, cancellationToken);
             var (accountId, currentBalance) = await EnsureAndLockAccountAsync(memberId, normalizedType, cancellationToken);
 
@@ -112,7 +123,8 @@ public sealed class CapitalDepositsService(
         decimal amount,
         string? cvRef,
         string reason,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? boardResolutionRef = null)
     {
         var actor = actorContext.RequireRole(CooperativeRoles.Cashier, CooperativeRoles.Bookkeeper, CooperativeRoles.BranchHead, CooperativeRoles.SystemAdmin);
         await tenancyService.RequireLiveOrPilotAllowedAsync(allowPilot: false, cancellationToken);
@@ -136,12 +148,7 @@ public sealed class CapitalDepositsService(
             _ = await treasuryService.GetAccountByIdAsync(cashBankAccountId, cancellationToken);
             var (accountId, currentBalance) = await EnsureAndLockAccountAsync(memberId, normalizedType, cancellationToken);
 
-            if (currentBalance < amt)
-            {
-                throw new DomainRuleException(
-                    "INSUFFICIENT_CAPITAL_BALANCE",
-                    $"Overdraft blocked: {member.MemberCode} {normalizedType} balance is {currentBalance:N2}, cannot withdraw {amt:N2}.");
-            }
+            await EnforceWithdrawalEligibilityRulesAsync(member, normalizedType, currentBalance, amt, boardResolutionRef, cancellationToken);
 
             var reqId = Guid.NewGuid();
             var now = clock.UtcNow;
@@ -152,10 +159,10 @@ public sealed class CapitalDepositsService(
                 cmd.CommandText = """
                     INSERT INTO capital.withdrawal_requests
                         (id, account_id, member_id, account_type, cash_bank_account_id, amount, business_date,
-                         cv_ref, reason, status, prepared_by_user_id, approved_by_user_id, journal_entry_id, created_at_utc, decided_at_utc)
+                         cv_ref, board_resolution_ref, reason, status, prepared_by_user_id, approved_by_user_id, journal_entry_id, created_at_utc, decided_at_utc)
                     VALUES
                         (@id, @accid, @mid, @atype, @cbid, @amt, @bdate,
-                         @cv, @reason, 'PENDING_APPROVAL', @prep, NULL, NULL, @now, NULL);
+                         @cv, @bref, @reason, 'PENDING_APPROVAL', @prep, NULL, NULL, @now, NULL);
                     """;
                 cmd.Parameters.AddWithValue("id", reqId);
                 cmd.Parameters.AddWithValue("accid", accountId);
@@ -165,6 +172,7 @@ public sealed class CapitalDepositsService(
                 cmd.Parameters.AddWithValue("amt", amt);
                 cmd.Parameters.AddWithValue("bdate", businessDate);
                 cmd.Parameters.AddWithValue("cv", (object?)cvRef?.Trim() ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("bref", (object?)boardResolutionRef?.Trim() ?? DBNull.Value);
                 cmd.Parameters.AddWithValue("reason", reason.Trim());
                 cmd.Parameters.AddWithValue("prep", actor.UserId);
                 cmd.Parameters.AddWithValue("now", now);
@@ -177,7 +185,8 @@ public sealed class CapitalDepositsService(
                 "WithdrawalRequest",
                 reqId.ToString(),
                 $"Requested {normalizedType} withdrawal of {amt:N2} for {member.MemberCode} (pending approval).",
-                ReferenceNo: cvRef), cancellationToken);
+                ReferenceNo: cvRef,
+                BoardResolutionRef: boardResolutionRef?.Trim()), cancellationToken);
 
             await unitOfWork.CommitAsync(cancellationToken);
 
@@ -190,7 +199,7 @@ public sealed class CapitalDepositsService(
 
             return new WithdrawalRequestDto(
                 reqId, accountId, memberId, normalizedType, cashBankAccountId, amt, businessDate,
-                cvRef?.Trim(), reason.Trim(), "PENDING_APPROVAL", actor.UserId, null, null, now, null);
+                cvRef?.Trim(), reason.Trim(), "PENDING_APPROVAL", actor.UserId, null, null, now, null, boardResolutionRef?.Trim());
         }
         catch
         {
@@ -213,7 +222,7 @@ public sealed class CapitalDepositsService(
                 selCmd.CommandText = """
                     SELECT id, account_id, member_id, account_type, cash_bank_account_id, amount, business_date,
                            cv_ref, reason, status, prepared_by_user_id, approved_by_user_id, journal_entry_id,
-                           created_at_utc, decided_at_utc
+                           created_at_utc, decided_at_utc, board_resolution_ref
                     FROM capital.withdrawal_requests
                     WHERE id = @id
                     FOR UPDATE;
@@ -240,17 +249,12 @@ public sealed class CapitalDepositsService(
                 throw new ForbiddenOperationException("Maker-checker violation: withdrawal must be approved by a second distinct user.");
             }
 
-            // Re-lock capital account FOR UPDATE to eliminate concurrent overdraft races
+            // Re-lock capital account FOR UPDATE to eliminate concurrent overdraft & RA 9520 TOCTOU races
             var member = await membershipService.GetMemberSummaryByIdAsync(req.MemberId, cancellationToken);
             var treasuryAcct = await treasuryService.GetAccountByIdAsync(req.CashBankAccountId, cancellationToken);
             var (accountId, currentBalance) = await EnsureAndLockAccountAsync(req.MemberId, req.AccountType, cancellationToken);
 
-            if (currentBalance < req.Amount)
-            {
-                throw new DomainRuleException(
-                    "INSUFFICIENT_CAPITAL_BALANCE",
-                    $"Overdraft blocked on approval: {member.MemberCode} {req.AccountType} balance is {currentBalance:N2}, cannot withdraw {req.Amount:N2}.");
-            }
+            await EnforceWithdrawalEligibilityRulesAsync(member, req.AccountType, currentBalance, req.Amount, req.BoardResolutionRef, cancellationToken);
 
             var eventId = req.Id.ToString();
             if (!string.IsNullOrWhiteSpace(req.CvRef))
@@ -319,6 +323,534 @@ public sealed class CapitalDepositsService(
             throw;
         }
     }
+
+    public async Task<WithdrawalRequestDto> RejectWithdrawalAsync(Guid withdrawalRequestId, string reason, CancellationToken cancellationToken)
+    {
+        var approver = actorContext.RequireRole(CooperativeRoles.BranchHead, CooperativeRoles.Bookkeeper, CooperativeRoles.AuditOversight, CooperativeRoles.SystemAdmin);
+        if (string.IsNullOrWhiteSpace(reason))
+        {
+            throw new DomainRuleException("REJECTION_REASON_REQUIRED", "A documented reason is required to reject a withdrawal request.");
+        }
+
+        await unitOfWork.BeginTransactionAsync(cancellationToken);
+        try
+        {
+            WithdrawalRequestDto req;
+            await using (var selCmd = unitOfWork.Connection.CreateCommand())
+            {
+                selCmd.Transaction = unitOfWork.CurrentTransaction;
+                selCmd.CommandText = """
+                    SELECT id, account_id, member_id, account_type, cash_bank_account_id, amount, business_date,
+                           cv_ref, reason, status, prepared_by_user_id, approved_by_user_id, journal_entry_id,
+                           created_at_utc, decided_at_utc, board_resolution_ref
+                    FROM capital.withdrawal_requests
+                    WHERE id = @id
+                    FOR UPDATE;
+                    """;
+                selCmd.Parameters.AddWithValue("id", withdrawalRequestId);
+                await using var reader = await selCmd.ExecuteReaderAsync(cancellationToken);
+                if (!await reader.ReadAsync(cancellationToken))
+                {
+                    throw new NotFoundDomainException($"Withdrawal request '{withdrawalRequestId}' was not found.");
+                }
+
+                req = ReadWithdrawal(reader);
+            }
+
+            if (req.Status != "PENDING_APPROVAL")
+            {
+                throw new DomainRuleException("WITHDRAWAL_NOT_PENDING", $"Withdrawal request is already '{req.Status}'.");
+            }
+
+            var now = clock.UtcNow;
+            await using (var updCmd = unitOfWork.Connection.CreateCommand())
+            {
+                updCmd.Transaction = unitOfWork.CurrentTransaction;
+                updCmd.CommandText = """
+                    UPDATE capital.withdrawal_requests
+                    SET status = 'REJECTED', approved_by_user_id = @appr, decided_at_utc = @now
+                    WHERE id = @id;
+                    """;
+                updCmd.Parameters.AddWithValue("appr", approver.UserId);
+                updCmd.Parameters.AddWithValue("now", now);
+                updCmd.Parameters.AddWithValue("id", req.Id);
+                await updCmd.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            await auditService.WriteAuditEventAsync(new WriteAuditEventCommand(
+                "CapitalDeposits",
+                "RejectWithdrawal",
+                "WithdrawalRequest",
+                req.Id.ToString(),
+                $"Rejected {req.AccountType} withdrawal request ({req.Amount:N2}) by {approver.Username}. Reason: {reason.Trim()}.",
+                ReferenceNo: req.CvRef), cancellationToken);
+
+            await unitOfWork.CommitAsync(cancellationToken);
+            return req with { Status = "REJECTED", ApprovedByUserId = approver.UserId, DecidedAtUtc = now };
+        }
+        catch
+        {
+            await unitOfWork.RollbackAsync(cancellationToken);
+            throw;
+        }
+    }
+
+    public async Task<CapitalLedgerEntryDto> RecordAdjustmentAsync(
+        Guid memberId,
+        string accountType,
+        DateOnly businessDate,
+        string direction,
+        decimal amount,
+        Guid counterAccountId,
+        string boardResolutionRef,
+        string reason,
+        CancellationToken cancellationToken)
+    {
+        var actor = actorContext.RequireRole(CooperativeRoles.BranchHead, CooperativeRoles.Bookkeeper, CooperativeRoles.SystemAdmin);
+        await tenancyService.RequireLiveOrPilotAllowedAsync(allowPilot: false, cancellationToken);
+        var normalizedType = NormalizeAccountType(accountType);
+        var dir = (direction ?? string.Empty).Trim().ToUpperInvariant();
+        if (dir is not ("CREDIT" or "DEBIT"))
+        {
+            throw new DomainRuleException("INVALID_ADJUSTMENT_DIRECTION", "Adjustment direction must be CREDIT or DEBIT.");
+        }
+
+        var amt = Money.Php(amount).Amount;
+        if (amt <= 0m)
+        {
+            throw new DomainRuleException("INVALID_ADJUSTMENT_AMOUNT", "Adjustment amount must be positive.");
+        }
+
+        if (string.IsNullOrWhiteSpace(boardResolutionRef) || string.IsNullOrWhiteSpace(reason))
+        {
+            throw new DomainRuleException("ADJUSTMENT_AUTHORIZATION_REQUIRED", "Board Resolution Ref and reason are required for capital adjustments.");
+        }
+
+        await unitOfWork.BeginTransactionAsync(cancellationToken);
+        try
+        {
+            var member = await membershipService.GetMemberSummaryByIdAsync(memberId, cancellationToken);
+            var counterAcct = await accountingGl.GetAccountByIdAsync(counterAccountId, cancellationToken);
+            if (!counterAcct.IsActive)
+            {
+                throw new DomainRuleException("INACTIVE_GL_ACCOUNT", $"Counter GL account '{counterAcct.AccountCode}' is inactive.");
+            }
+
+            if (counterAcct.SystemRole is SystemAccountRoles.CashOnHand or SystemAccountRoles.PettyCash
+                or SystemAccountRoles.BankGeneral or SystemAccountRoles.BankSavings
+                or SystemAccountRoles.LoansReceivable or SystemAccountRoles.TradeAccountsReceivable
+                or SystemAccountRoles.MembersShareCapital or SystemAccountRoles.MembersSavingsDeposits)
+            {
+                throw new DomainRuleException("CONTROL_ACCOUNT_PROTECTED", $"Cannot use protected control account '{counterAcct.AccountTitle}' as direct adjustment counter-account.");
+            }
+
+            var (accountId, currentBalance) = await EnsureAndLockAccountAsync(memberId, normalizedType, cancellationToken);
+            if (dir == "DEBIT" && currentBalance < amt)
+            {
+                throw new DomainRuleException("INSUFFICIENT_CAPITAL_BALANCE", $"Cannot debit {amt:N2}; current {normalizedType} balance is {currentBalance:N2}.");
+            }
+
+            var nextBalance = dir == "CREDIT" ? currentBalance + amt : currentBalance - amt;
+            var glRole = normalizedType == CapitalAccountTypes.Cbu
+                ? SystemAccountRoles.MembersShareCapital
+                : SystemAccountRoles.MembersSavingsDeposits;
+            var eventId = $"ADJ-{Guid.NewGuid()}";
+            var desc = $"{normalizedType} {dir} adjustment for {member.MemberCode} (BR {boardResolutionRef.Trim()}): {reason.Trim()}";
+
+            List<JournalLineInput> lines = dir == "CREDIT"
+                ? [new(counterAcct.Id, null, amt, 0m, MemberId: memberId, Memo: desc), new(null, glRole, 0m, amt, MemberId: memberId, Memo: desc)]
+                : [new(null, glRole, amt, 0m, MemberId: memberId, Memo: desc), new(counterAcct.Id, null, 0m, amt, MemberId: memberId, Memo: desc)];
+
+            var jv = await accountingGl.PostOperationalEntryInActiveTxAsync(new PostJournalCommand(
+                businessDate, desc, "CapitalDeposits", $"{normalizedType}Adjustment", eventId, lines, ForcePosted: true), cancellationToken);
+
+            await UpdateAccountBalanceAsync(accountId, nextBalance, cancellationToken);
+            var entry = await InsertLedgerEntryAsync(
+                accountId, memberId, normalizedType, businessDate, "ADJUSTMENT", amt, nextBalance,
+                boardResolutionRef.Trim(), "CapitalDeposits", eventId, jv.Id, actor.UserId, cancellationToken);
+
+            await auditService.WriteAuditEventAsync(new WriteAuditEventCommand(
+                "CapitalDeposits",
+                "RecordCapitalAdjustment",
+                "CapitalAccount",
+                accountId.ToString(),
+                $"Recorded {dir} adjustment of {amt:N2} on {member.MemberCode} {normalizedType} (New Bal: {nextBalance:N2}, JV {jv.VoucherNo}).",
+                ReferenceNo: entry.ReferenceNo,
+                BoardResolutionRef: boardResolutionRef.Trim()), cancellationToken);
+
+            await unitOfWork.CommitAsync(cancellationToken);
+            return entry;
+        }
+        catch
+        {
+            await unitOfWork.RollbackAsync(cancellationToken);
+            throw;
+        }
+    }
+
+    public async Task<CapitalLedgerEntryDto> DebitForDebtOffsetInActiveTxAsync(
+        Guid memberId,
+        string accountType,
+        DateOnly businessDate,
+        decimal amount,
+        string sourceEventId,
+        Guid journalEntryId,
+        string referenceNo,
+        CancellationToken cancellationToken)
+    {
+        var actor = actorContext.RequireAuthenticated();
+        var normalizedType = NormalizeAccountType(accountType);
+        var amt = Money.Php(amount).Amount;
+        if (amt <= 0m)
+        {
+            throw new DomainRuleException("INVALID_OFFSET_AMOUNT", "Debt offset amount must be positive.");
+        }
+
+        var (accountId, currentBalance) = await EnsureAndLockAccountAsync(memberId, normalizedType, cancellationToken);
+        if (currentBalance < amt)
+        {
+            throw new DomainRuleException("INSUFFICIENT_CAPITAL_BALANCE", $"Insufficient {normalizedType} balance ({currentBalance:N2}) for debt offset of {amt:N2}.");
+        }
+
+        var nextBalance = currentBalance - amt;
+        await UpdateAccountBalanceAsync(accountId, nextBalance, cancellationToken);
+        return await InsertLedgerEntryAsync(
+            accountId, memberId, normalizedType, businessDate, "ADJUSTMENT", amt, nextBalance,
+            referenceNo, "CapitalDeposits", sourceEventId, journalEntryId, actor.UserId, cancellationToken);
+    }
+
+    public async Task<CapitalReversalRequestDto> RequestDepositReversalAsync(
+        Guid entryId,
+        DateOnly businessDate,
+        string reason,
+        CancellationToken cancellationToken)
+    {
+        var actor = actorContext.RequireRole(CooperativeRoles.Cashier, CooperativeRoles.Bookkeeper, CooperativeRoles.BranchHead, CooperativeRoles.SystemAdmin);
+        await tenancyService.RequireLiveOrPilotAllowedAsync(allowPilot: false, cancellationToken);
+        if (string.IsNullOrWhiteSpace(reason) || reason.Trim().Length < 4)
+        {
+            throw new DomainRuleException("REVERSAL_REASON_REQUIRED", "A documented reversal reason (min 4 characters) is required.");
+        }
+
+        await unitOfWork.BeginTransactionAsync(cancellationToken);
+        try
+        {
+            var orig = await GetLedgerEntryByIdAsync(entryId, cancellationToken);
+            if (orig.EntryType != "DEPOSIT")
+            {
+                throw new DomainRuleException("ONLY_DEPOSIT_REVERSIBLE", $"Ledger entry '{orig.ReferenceNo}' is type '{orig.EntryType}'; only DEPOSIT entries can be reversed via this workflow.");
+            }
+
+            var reqId = Guid.NewGuid();
+            var now = clock.UtcNow;
+            try
+            {
+                await using var insCmd = unitOfWork.Connection.CreateCommand();
+                insCmd.Transaction = unitOfWork.CurrentTransaction;
+                insCmd.CommandText = """
+                    INSERT INTO capital.entry_reversal_requests
+                        (id, entry_id, member_id, account_type, business_date, reason, status, prepared_by_user_id, created_at_utc)
+                    VALUES
+                        (@id, @eid, @mid, @atype, @bdate, @reason, 'PENDING_APPROVAL', @prep, @now);
+                    """;
+                insCmd.Parameters.AddWithValue("id", reqId);
+                insCmd.Parameters.AddWithValue("eid", orig.Id);
+                insCmd.Parameters.AddWithValue("mid", orig.MemberId);
+                insCmd.Parameters.AddWithValue("atype", orig.AccountType);
+                insCmd.Parameters.AddWithValue("bdate", businessDate);
+                insCmd.Parameters.AddWithValue("reason", reason.Trim());
+                insCmd.Parameters.AddWithValue("prep", actor.UserId);
+                insCmd.Parameters.AddWithValue("now", now);
+                await insCmd.ExecuteNonQueryAsync(cancellationToken);
+            }
+            catch (PostgresException ex) when (ex.SqlState == "23505")
+            {
+                throw new ConflictOperationException("REVERSAL_ALREADY_REQUESTED", $"Capital deposit '{orig.ReferenceNo}' already has a pending or approved reversal.");
+            }
+
+            await auditService.WriteAuditEventAsync(new WriteAuditEventCommand(
+                "CapitalDeposits",
+                "RequestDepositReversal",
+                "CapitalReversalRequest",
+                reqId.ToString(),
+                $"Requested reversal for {orig.AccountType} deposit {orig.ReferenceNo} ({orig.Amount:N2}): {reason.Trim()}.",
+                ReferenceNo: orig.OrCvRef ?? orig.ReferenceNo), cancellationToken);
+
+            await unitOfWork.CommitAsync(cancellationToken);
+            return new CapitalReversalRequestDto(reqId, orig.Id, orig.MemberId, orig.AccountType, businessDate, reason.Trim(), "PENDING_APPROVAL", actor.UserId, null, null, now, null);
+        }
+        catch
+        {
+            await unitOfWork.RollbackAsync(cancellationToken);
+            throw;
+        }
+    }
+
+    public async Task<CapitalReversalRequestDto> ApproveDepositReversalAsync(Guid entryId, CancellationToken cancellationToken)
+    {
+        var approver = actorContext.RequireRole(CooperativeRoles.Bookkeeper, CooperativeRoles.BranchHead, CooperativeRoles.SystemAdmin);
+        await tenancyService.RequireLiveOrPilotAllowedAsync(allowPilot: false, cancellationToken);
+
+        await unitOfWork.BeginTransactionAsync(cancellationToken);
+        try
+        {
+            CapitalReversalRequestDto revReq;
+            await using (var selCmd = unitOfWork.Connection.CreateCommand())
+            {
+                selCmd.Transaction = unitOfWork.CurrentTransaction;
+                selCmd.CommandText = """
+                    SELECT id, entry_id, member_id, account_type, business_date, reason, status,
+                           prepared_by_user_id, approved_by_user_id, reversal_journal_entry_id, created_at_utc, decided_at_utc
+                    FROM capital.entry_reversal_requests
+                    WHERE entry_id = @eid AND status = 'PENDING_APPROVAL'
+                    FOR UPDATE;
+                    """;
+                selCmd.Parameters.AddWithValue("eid", entryId);
+                await using var r = await selCmd.ExecuteReaderAsync(cancellationToken);
+                if (!await r.ReadAsync(cancellationToken))
+                {
+                    throw new NotFoundDomainException($"No pending reversal request found for capital entry '{entryId}'.");
+                }
+
+                revReq = ReadCapitalReversal(r);
+            }
+
+            var smallBranchOverride = await tenancyService.IsSmallBranchOverrideEnabledAsync(cancellationToken) &&
+                                      approver.IsInRole(CooperativeRoles.BranchHead, CooperativeRoles.SystemAdmin);
+            if (revReq.PreparedByUserId == approver.UserId && !smallBranchOverride)
+            {
+                throw new ForbiddenOperationException("Maker-checker violation: reversing a capital deposit requires a second distinct approver (Bookkeeper / Branch Head).");
+            }
+
+            var orig = await GetLedgerEntryByIdAsync(entryId, cancellationToken);
+            var member = await membershipService.GetMemberSummaryByIdAsync(orig.MemberId, cancellationToken);
+
+            // Canonical lock order: Capital -> Treasury -> GL
+            var (accountId, currentBalance) = await EnsureAndLockAccountAsync(orig.MemberId, orig.AccountType, cancellationToken);
+            if (currentBalance < orig.Amount)
+            {
+                throw new DomainRuleException(
+                    "INSUFFICIENT_CAPITAL_BALANCE",
+                    $"Cannot reverse deposit {orig.ReferenceNo} ({orig.Amount:N2}); member {orig.AccountType} balance is only {currentBalance:N2}.");
+            }
+
+            if (!orig.JournalEntryId.HasValue)
+            {
+                throw new DomainRuleException("MISSING_JOURNAL_ENTRY", $"Original deposit '{orig.ReferenceNo}' is not linked to a posted journal entry.");
+            }
+
+            var origTreasury = await treasuryService.FindTransactionBySourceEventIdAsync(orig.SourceEventId, cancellationToken)
+                ?? throw new NotFoundDomainException($"Original Treasury receipt for deposit '{orig.ReferenceNo}' was not found.");
+
+            var revJv = await accountingGl.ReverseJournalEntryInActiveTxAsync(
+                orig.JournalEntryId.Value, revReq.BusinessDate, revReq.Reason, cancellationToken);
+
+            await treasuryService.RecordMovementInActiveTxAsync(new RecordTreasuryMovementCommand(
+                origTreasury.CashBankAccountId, revReq.BusinessDate, "DISBURSEMENT", orig.Amount,
+                $"[REVERSAL] {member.FullName}", "CapitalDeposits", $"REV-CAP-{orig.Id}",
+                MemberId: orig.MemberId, OrCvRef: orig.OrCvRef ?? orig.ReferenceNo, JournalEntryId: revJv.Id), cancellationToken);
+
+            var nextBalance = currentBalance - orig.Amount;
+            await UpdateAccountBalanceAsync(accountId, nextBalance, cancellationToken);
+            var revEntry = await InsertLedgerEntryAsync(
+                accountId, orig.MemberId, orig.AccountType, revReq.BusinessDate, "ADJUSTMENT", orig.Amount, nextBalance,
+                orig.OrCvRef ?? orig.ReferenceNo, "CapitalDeposits", $"REV-CAP-{orig.Id}", revJv.Id, approver.UserId, cancellationToken);
+
+            // Permanently burn linked BIR OR serial as VOIDED
+            await serialRegistry.VoidSerialBySourceInActiveTxAsync("CapitalDeposits", orig.SourceEventId, revReq.Reason, cancellationToken);
+
+            var now = clock.UtcNow;
+            await using (var updRev = unitOfWork.Connection.CreateCommand())
+            {
+                updRev.Transaction = unitOfWork.CurrentTransaction;
+                updRev.CommandText = """
+                    UPDATE capital.entry_reversal_requests
+                    SET status = 'APPROVED', approved_by_user_id = @appr, reversal_journal_entry_id = @jeid, decided_at_utc = @now
+                    WHERE id = @id;
+                    """;
+                updRev.Parameters.AddWithValue("appr", approver.UserId);
+                updRev.Parameters.AddWithValue("jeid", revJv.Id);
+                updRev.Parameters.AddWithValue("now", now);
+                updRev.Parameters.AddWithValue("id", revReq.Id);
+                await updRev.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            await auditService.WriteAuditEventAsync(new WriteAuditEventCommand(
+                "CapitalDeposits",
+                "ApproveDepositReversal",
+                "CapitalReversalRequest",
+                revReq.Id.ToString(),
+                $"Reversed {orig.AccountType} deposit {orig.ReferenceNo} ({orig.Amount:N2}, new bal {nextBalance:N2}, rev entry {revEntry.ReferenceNo}, GL {revJv.VoucherNo}); BIR serial voided.",
+                ReferenceNo: orig.OrCvRef ?? orig.ReferenceNo,
+                OverrideUsed: revReq.PreparedByUserId == approver.UserId && smallBranchOverride), cancellationToken);
+
+            await unitOfWork.CommitAsync(cancellationToken);
+            return revReq with { Status = "APPROVED", ApprovedByUserId = approver.UserId, ReversalJournalEntryId = revJv.Id, DecidedAtUtc = now };
+        }
+        catch
+        {
+            await unitOfWork.RollbackAsync(cancellationToken);
+            throw;
+        }
+    }
+
+    public async Task<IReadOnlyList<CapitalReversalRequestDto>> ListDepositReversalsAsync(string? status, CancellationToken cancellationToken)
+    {
+        actorContext.RequireAuthenticated();
+        await unitOfWork.OpenAsync(cancellationToken);
+        await using var cmd = unitOfWork.Connection.CreateCommand();
+        cmd.Transaction = unitOfWork.CurrentTransaction;
+        cmd.CommandText = """
+            SELECT id, entry_id, member_id, account_type, business_date, reason, status,
+                   prepared_by_user_id, approved_by_user_id, reversal_journal_entry_id, created_at_utc, decided_at_utc
+            FROM capital.entry_reversal_requests
+            WHERE (@st IS NULL OR status = @st)
+            ORDER BY created_at_utc DESC
+            LIMIT 200;
+            """;
+        var st = string.IsNullOrWhiteSpace(status) ? null : status.Trim().ToUpperInvariant();
+        cmd.Parameters.Add(new NpgsqlParameter("st", NpgsqlTypes.NpgsqlDbType.Text) { Value = (object?)st ?? DBNull.Value });
+
+        var list = new List<CapitalReversalRequestDto>();
+        await using var r = await cmd.ExecuteReaderAsync(cancellationToken);
+        while (await r.ReadAsync(cancellationToken))
+        {
+            list.Add(ReadCapitalReversal(r));
+        }
+
+        return list;
+    }
+
+    public async Task<IReadOnlyList<MemberCapitalBalanceRowDto>> ListAllMemberBalancesAsync(CancellationToken cancellationToken)
+    {
+        actorContext.RequireRole(
+            CooperativeRoles.Cashier, CooperativeRoles.Bookkeeper, CooperativeRoles.BranchHead,
+            CooperativeRoles.AuditOversight, CooperativeRoles.SystemAdmin);
+        await unitOfWork.OpenAsync(cancellationToken);
+
+        var balances = new Dictionary<Guid, (decimal Cbu, decimal Savings)>();
+        await using (var cmd = unitOfWork.Connection.CreateCommand())
+        {
+            cmd.Transaction = unitOfWork.CurrentTransaction;
+            cmd.CommandText = """
+                SELECT member_id,
+                       COALESCE(SUM(current_balance) FILTER (WHERE account_type = 'CBU'), 0),
+                       COALESCE(SUM(current_balance) FILTER (WHERE account_type = 'SAVINGS'), 0)
+                FROM capital.capital_accounts
+                GROUP BY member_id;
+                """;
+            await using var r = await cmd.ExecuteReaderAsync(cancellationToken);
+            while (await r.ReadAsync(cancellationToken))
+            {
+                balances[r.GetGuid(0)] = (r.GetDecimal(1), r.GetDecimal(2));
+            }
+        }
+
+        var members = await membershipService.ListMembersAsync(null, null, 2000, cancellationToken);
+        var rows = new List<MemberCapitalBalanceRowDto>(members.Count);
+        foreach (var m in members)
+        {
+            var (cbu, sav) = balances.TryGetValue(m.Id, out var b) ? b : (0m, 0m);
+            rows.Add(new MemberCapitalBalanceRowDto(m.Id, m.MemberCode, m.FullName, m.MembershipStatus, cbu, sav, cbu + sav));
+        }
+
+        return rows;
+    }
+
+    private async Task EnforceWithdrawalEligibilityRulesAsync(
+        MemberSummaryDto member,
+        string accountType,
+        decimal currentBalance,
+        decimal amount,
+        string? boardResolutionRef,
+        CancellationToken cancellationToken)
+    {
+        if (currentBalance < amount)
+        {
+            throw new DomainRuleException(
+                "INSUFFICIENT_CAPITAL_BALANCE",
+                $"Overdraft blocked: {member.MemberCode} {accountType} balance is {currentBalance:N2}, cannot withdraw {amount:N2}.");
+        }
+
+        if (accountType == CapitalAccountTypes.Cbu)
+        {
+            // Q1 RA 9520 Share Capital Protection & Mandatory Debt Offset
+            var isTerminated = member.MembershipStatus is MembershipStatuses.Withdrawn or MembershipStatuses.Deceased;
+            if (!isTerminated)
+            {
+                var migsPolicy = await policyService.GetMigsPolicyAsync(cancellationToken);
+                if (currentBalance - amount < migsPolicy.MinimumPaidUpCbu)
+                {
+                    throw new DomainRuleException(
+                        "RA9520_CBU_MIN_SHARE_PROTECTED",
+                        $"RA 9520 Share Capital protection: Active member '{member.MemberCode}' must retain at least {migsPolicy.MinimumPaidUpCbu:N2} paid-up CBU (remaining would be {currentBalance - amount:N2}). Full CBU withdrawal requires membership termination (WITHDRAWN/DECEASED).");
+                }
+
+                if (string.IsNullOrWhiteSpace(boardResolutionRef))
+                {
+                    throw new DomainRuleException(
+                        "BOARD_RESOLUTION_REQUIRED",
+                        "Withdrawing excess Share Capital (CBU) above minimum share requirement requires a Board Resolution Reference.");
+                }
+            }
+
+            var unpaidLoans = await loanObligationLookup.GetMemberActiveLoanPrincipalAsync(member.Id, cancellationToken);
+            var openTradeAr = await tradeArLookup.GetMemberOpenTradeArAsync(member.Id, cancellationToken);
+            if (unpaidLoans > 0m || openTradeAr > 0m)
+            {
+                throw new DomainRuleException(
+                    "MEMBER_OUTSTANDING_DEBT_OFFSET_REQUIRED",
+                    $"RA 9520 Debt Offset required: Member '{member.MemberCode}' has unpaid cooperative obligations (Loans Receivable: {unpaidLoans:N2}, Open Trade AR: {openTradeAr:N2}). Settle or apply CBU Debt Offset first before cash release.");
+            }
+        }
+        else if (accountType == CapitalAccountTypes.Savings)
+        {
+            // Q6 Configurable Savings Retention Hold Mode
+            var heldSavings = await loanObligationLookup.GetMemberHeldSavingsRetentionAmountAsync(member.Id, cancellationToken);
+            if (heldSavings > 0m && currentBalance - amount < heldSavings)
+            {
+                throw new DomainRuleException(
+                    "SAVINGS_RETENTION_HELD",
+                    $"Savings withdrawal blocked: {heldSavings:N2} is held as mandatory loan savings retention until active loan(s) are paid off (available to withdraw: {Math.Max(0m, currentBalance - heldSavings):N2}).");
+            }
+        }
+    }
+
+    private async Task<CapitalLedgerEntryDto> GetLedgerEntryByIdAsync(Guid entryId, CancellationToken cancellationToken)
+    {
+        await using var cmd = unitOfWork.Connection.CreateCommand();
+        cmd.Transaction = unitOfWork.CurrentTransaction;
+        cmd.CommandText = """
+            SELECT id, reference_no, account_id, member_id, account_type, business_date, entry_type,
+                   amount, running_balance, or_cv_ref, source_module, source_event_id, journal_entry_id, recorded_at_utc
+            FROM capital.capital_ledger_entries
+            WHERE id = @id;
+            """;
+        cmd.Parameters.AddWithValue("id", entryId);
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            throw new NotFoundDomainException($"Capital ledger entry '{entryId}' was not found.");
+        }
+
+        return new CapitalLedgerEntryDto(
+            reader.GetGuid(0), reader.GetString(1), reader.GetGuid(2), reader.GetGuid(3),
+            reader.GetString(4), reader.GetFieldValue<DateOnly>(5), reader.GetString(6),
+            reader.GetDecimal(7), reader.GetDecimal(8),
+            reader.IsDBNull(9) ? null : reader.GetString(9),
+            reader.GetString(10), reader.GetString(11),
+            reader.IsDBNull(12) ? null : reader.GetGuid(12),
+            reader.GetFieldValue<DateTimeOffset>(13));
+    }
+
+    private static CapitalReversalRequestDto ReadCapitalReversal(NpgsqlDataReader r) =>
+        new(
+            r.GetGuid(0), r.GetGuid(1), r.GetGuid(2), r.GetString(3),
+            r.GetFieldValue<DateOnly>(4), r.GetString(5), r.GetString(6), r.GetGuid(7),
+            r.IsDBNull(8) ? null : r.GetGuid(8),
+            r.IsDBNull(9) ? null : r.GetGuid(9),
+            r.GetFieldValue<DateTimeOffset>(10),
+            r.IsDBNull(11) ? null : r.GetFieldValue<DateTimeOffset>(11));
 
     public async Task<CapitalLedgerEntryDto> CreditLoanRetentionInActiveTxAsync(
         Guid memberId,
@@ -445,7 +977,7 @@ public sealed class CapitalDepositsService(
         cmd.CommandText = """
             SELECT id, account_id, member_id, account_type, cash_bank_account_id, amount, business_date,
                    cv_ref, reason, status, prepared_by_user_id, approved_by_user_id, journal_entry_id,
-                   created_at_utc, decided_at_utc
+                   created_at_utc, decided_at_utc, board_resolution_ref
             FROM capital.withdrawal_requests
             WHERE (@status IS NULL OR status = @status)
             ORDER BY created_at_utc DESC
@@ -665,5 +1197,6 @@ public sealed class CapitalDepositsService(
             reader.IsDBNull(11) ? null : reader.GetGuid(11),
             reader.IsDBNull(12) ? null : reader.GetGuid(12),
             reader.GetFieldValue<DateTimeOffset>(13),
-            reader.IsDBNull(14) ? null : reader.GetFieldValue<DateTimeOffset>(14));
+            reader.IsDBNull(14) ? null : reader.GetFieldValue<DateTimeOffset>(14),
+            reader.FieldCount > 15 && !reader.IsDBNull(15) ? reader.GetString(15) : null);
 }

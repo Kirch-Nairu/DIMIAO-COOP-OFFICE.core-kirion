@@ -483,6 +483,254 @@ public sealed class TreasuryService(
         }
     }
 
+    public async Task<TreasuryReversalRequestDto> RequestTransactionReversalAsync(
+        Guid transactionId,
+        DateOnly businessDate,
+        string reason,
+        CancellationToken cancellationToken)
+    {
+        var actor = actorContext.RequireRole(CooperativeRoles.Cashier, CooperativeRoles.Bookkeeper, CooperativeRoles.BranchHead, CooperativeRoles.SystemAdmin);
+        await tenancyService.RequireLiveOrPilotAllowedAsync(allowPilot: false, cancellationToken);
+        if (string.IsNullOrWhiteSpace(reason) || reason.Trim().Length < 4)
+        {
+            throw new DomainRuleException("REVERSAL_REASON_REQUIRED", "A documented reversal reason (min 4 characters) is required.");
+        }
+
+        await unitOfWork.BeginTransactionAsync(cancellationToken);
+        try
+        {
+            var tx = await GetTransactionByIdAsync(transactionId, cancellationToken);
+            if (!string.Equals(tx.SourceModule, "Treasury", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new DomainRuleException(
+                    "USE_ORIGINATING_MODULE_REVERSAL",
+                    $"Transaction '{tx.ReferenceNo}' originated from '{tx.SourceModule}' and must be reversed through that module to preserve subledger parity.");
+            }
+
+            if (tx.Direction == "OPENING")
+            {
+                throw new DomainRuleException("OPENING_TX_NOT_REVERSIBLE", "Opening balance cut-off transactions cannot be reversed.");
+            }
+
+            var reqId = Guid.NewGuid();
+            var now = clock.UtcNow;
+            try
+            {
+                await using var insCmd = unitOfWork.Connection.CreateCommand();
+                insCmd.Transaction = unitOfWork.CurrentTransaction;
+                insCmd.CommandText = """
+                    INSERT INTO treasury.transaction_reversal_requests
+                        (id, transaction_id, business_date, reason, status, prepared_by_user_id, created_at_utc)
+                    VALUES
+                        (@id, @txid, @bdate, @reason, 'PENDING_APPROVAL', @prep, @now);
+                    """;
+                insCmd.Parameters.AddWithValue("id", reqId);
+                insCmd.Parameters.AddWithValue("txid", tx.Id);
+                insCmd.Parameters.AddWithValue("bdate", businessDate);
+                insCmd.Parameters.AddWithValue("reason", reason.Trim());
+                insCmd.Parameters.AddWithValue("prep", actor.UserId);
+                insCmd.Parameters.AddWithValue("now", now);
+                await insCmd.ExecuteNonQueryAsync(cancellationToken);
+            }
+            catch (PostgresException ex) when (ex.SqlState == "23505")
+            {
+                throw new ConflictOperationException("REVERSAL_ALREADY_REQUESTED", $"Treasury transaction '{tx.ReferenceNo}' already has a pending or approved reversal.");
+            }
+
+            await auditService.WriteAuditEventAsync(new WriteAuditEventCommand(
+                "Treasury",
+                "RequestTreasuryReversal",
+                "TreasuryReversalRequest",
+                reqId.ToString(),
+                $"Requested reversal for standalone Treasury {tx.Direction} {tx.ReferenceNo} ({tx.Amount:N2}): {reason.Trim()}.",
+                ReferenceNo: tx.OrCvRef ?? tx.ReferenceNo), cancellationToken);
+
+            await unitOfWork.CommitAsync(cancellationToken);
+            return new TreasuryReversalRequestDto(reqId, tx.Id, businessDate, reason.Trim(), "PENDING_APPROVAL", actor.UserId, null, null, now, null);
+        }
+        catch
+        {
+            await unitOfWork.RollbackAsync(cancellationToken);
+            throw;
+        }
+    }
+
+    public async Task<TreasuryReversalRequestDto> ApproveTransactionReversalAsync(Guid transactionId, CancellationToken cancellationToken)
+    {
+        var approver = actorContext.RequireRole(CooperativeRoles.Bookkeeper, CooperativeRoles.BranchHead, CooperativeRoles.SystemAdmin);
+        await tenancyService.RequireLiveOrPilotAllowedAsync(allowPilot: false, cancellationToken);
+
+        await unitOfWork.BeginTransactionAsync(cancellationToken);
+        try
+        {
+            TreasuryReversalRequestDto revReq;
+            await using (var selCmd = unitOfWork.Connection.CreateCommand())
+            {
+                selCmd.Transaction = unitOfWork.CurrentTransaction;
+                selCmd.CommandText = """
+                    SELECT id, transaction_id, business_date, reason, status, prepared_by_user_id,
+                           approved_by_user_id, reversal_journal_entry_id, created_at_utc, decided_at_utc
+                    FROM treasury.transaction_reversal_requests
+                    WHERE transaction_id = @txid AND status = 'PENDING_APPROVAL'
+                    FOR UPDATE;
+                    """;
+                selCmd.Parameters.AddWithValue("txid", transactionId);
+                await using var r = await selCmd.ExecuteReaderAsync(cancellationToken);
+                if (!await r.ReadAsync(cancellationToken))
+                {
+                    throw new NotFoundDomainException($"No pending reversal request found for Treasury transaction '{transactionId}'.");
+                }
+
+                revReq = ReadTreasuryReversal(r);
+            }
+
+            var smallBranchOverride = await tenancyService.IsSmallBranchOverrideEnabledAsync(cancellationToken) &&
+                                      approver.IsInRole(CooperativeRoles.BranchHead, CooperativeRoles.SystemAdmin);
+            if (revReq.PreparedByUserId == approver.UserId && !smallBranchOverride)
+            {
+                throw new ForbiddenOperationException("Maker-checker violation: Treasury transaction reversal requires a second distinct approver (Bookkeeper / Branch Head).");
+            }
+
+            var origTx = await GetTransactionByIdAsync(transactionId, cancellationToken);
+            if (!origTx.JournalEntryId.HasValue)
+            {
+                throw new DomainRuleException("MISSING_JOURNAL_ENTRY", $"Transaction '{origTx.ReferenceNo}' is not linked to a posted journal entry.");
+            }
+
+            // Load all Treasury rows belonging to this source_event_id (handles both single receipts/disbursements AND paired inter-account transfers!)
+            var pairedRows = new List<CashTransactionDto>();
+            await using (var pairCmd = unitOfWork.Connection.CreateCommand())
+            {
+                pairCmd.Transaction = unitOfWork.CurrentTransaction;
+                pairCmd.CommandText = """
+                    SELECT id, reference_no, business_date, direction, cash_bank_account_id, amount, counterparty_name,
+                           member_id, source_module, source_event_id, or_cv_ref, journal_entry_id, recorded_at_utc
+                    FROM treasury.cash_transactions
+                    WHERE source_module = 'Treasury' AND source_event_id = @seid
+                    ORDER BY cash_bank_account_id ASC;
+                    """;
+                pairCmd.Parameters.AddWithValue("seid", origTx.SourceEventId);
+                await using var r = await pairCmd.ExecuteReaderAsync(cancellationToken);
+                while (await r.ReadAsync(cancellationToken))
+                {
+                    pairedRows.Add(ReadTransaction(r));
+                }
+            }
+
+            var revJv = await accountingGl.ReverseJournalEntryInActiveTxAsync(
+                origTx.JournalEntryId.Value, revReq.BusinessDate, revReq.Reason, cancellationToken);
+
+            // Reverse each Treasury movement in canonical cash_bank_account_id order
+            foreach (var row in pairedRows.OrderBy(p => p.CashBankAccountId))
+            {
+                var oppositeDirection = row.Direction switch
+                {
+                    "RECEIPT" => "DISBURSEMENT",
+                    "DISBURSEMENT" => "RECEIPT",
+                    "TRANSFER_OUT" => "TRANSFER_IN",
+                    "TRANSFER_IN" => "TRANSFER_OUT",
+                    _ => throw new DomainRuleException("UNSUPPORTED_REVERSAL_DIRECTION", $"Cannot reverse direction '{row.Direction}'.")
+                };
+
+                var acc = await LockAccountForUpdateAsync(row.CashBankAccountId, cancellationToken);
+                var delta = oppositeDirection is "RECEIPT" or "TRANSFER_IN" ? row.Amount : -row.Amount;
+                var nextBal = acc.CurrentBalance + delta;
+                if (nextBal < 0m)
+                {
+                    throw new DomainRuleException(
+                        "INSUFFICIENT_TREASURY_BALANCE",
+                        $"Cannot reverse transaction {row.ReferenceNo}: '{acc.AccountName}' balance ({acc.CurrentBalance:N2}) would drop below zero.");
+                }
+
+                await using (var updAcc = unitOfWork.Connection.CreateCommand())
+                {
+                    updAcc.Transaction = unitOfWork.CurrentTransaction;
+                    updAcc.CommandText = "UPDATE treasury.cash_bank_accounts SET current_balance = @bal WHERE id = @id;";
+                    updAcc.Parameters.AddWithValue("bal", nextBal);
+                    updAcc.Parameters.AddWithValue("id", acc.Id);
+                    await updAcc.ExecuteNonQueryAsync(cancellationToken);
+                }
+
+                await InsertCashTransactionRowAsync(
+                    acc.Id, revReq.BusinessDate, oppositeDirection, row.Amount,
+                    $"[REVERSAL] {row.CounterpartyName}", row.MemberId, "Treasury",
+                    $"REV-{row.SourceEventId}", row.OrCvRef ?? row.ReferenceNo, revJv.Id, approver.UserId, cancellationToken);
+            }
+
+            // Permanently burn any linked physical BIR OR / CV serial as VOIDED
+            await serialRegistry.VoidSerialBySourceInActiveTxAsync("Treasury", origTx.SourceEventId, revReq.Reason, cancellationToken);
+
+            var now = clock.UtcNow;
+            await using (var updRev = unitOfWork.Connection.CreateCommand())
+            {
+                updRev.Transaction = unitOfWork.CurrentTransaction;
+                updRev.CommandText = """
+                    UPDATE treasury.transaction_reversal_requests
+                    SET status = 'APPROVED', approved_by_user_id = @appr, reversal_journal_entry_id = @jeid, decided_at_utc = @now
+                    WHERE id = @id;
+                    """;
+                updRev.Parameters.AddWithValue("appr", approver.UserId);
+                updRev.Parameters.AddWithValue("jeid", revJv.Id);
+                updRev.Parameters.AddWithValue("now", now);
+                updRev.Parameters.AddWithValue("id", revReq.Id);
+                await updRev.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            await auditService.WriteAuditEventAsync(new WriteAuditEventCommand(
+                "Treasury",
+                "ApproveTreasuryReversal",
+                "TreasuryReversalRequest",
+                revReq.Id.ToString(),
+                $"Reversed Treasury {origTx.Direction} {origTx.ReferenceNo} ({origTx.Amount:N2}, {pairedRows.Count} leg(s), GL {revJv.VoucherNo}); physical serial permanently VOIDED.",
+                ReferenceNo: origTx.OrCvRef ?? origTx.ReferenceNo,
+                OverrideUsed: revReq.PreparedByUserId == approver.UserId && smallBranchOverride), cancellationToken);
+
+            await unitOfWork.CommitAsync(cancellationToken);
+            return revReq with { Status = "APPROVED", ApprovedByUserId = approver.UserId, ReversalJournalEntryId = revJv.Id, DecidedAtUtc = now };
+        }
+        catch
+        {
+            await unitOfWork.RollbackAsync(cancellationToken);
+            throw;
+        }
+    }
+
+    public async Task<IReadOnlyList<TreasuryReversalRequestDto>> ListTransactionReversalsAsync(string? status, CancellationToken cancellationToken)
+    {
+        actorContext.RequireAuthenticated();
+        await unitOfWork.OpenAsync(cancellationToken);
+        await using var cmd = unitOfWork.Connection.CreateCommand();
+        cmd.Transaction = unitOfWork.CurrentTransaction;
+        cmd.CommandText = """
+            SELECT id, transaction_id, business_date, reason, status, prepared_by_user_id,
+                   approved_by_user_id, reversal_journal_entry_id, created_at_utc, decided_at_utc
+            FROM treasury.transaction_reversal_requests
+            WHERE (@st IS NULL OR status = @st)
+            ORDER BY created_at_utc DESC
+            LIMIT 200;
+            """;
+        var st = string.IsNullOrWhiteSpace(status) ? null : status.Trim().ToUpperInvariant();
+        cmd.Parameters.Add(new NpgsqlParameter("st", NpgsqlTypes.NpgsqlDbType.Text) { Value = (object?)st ?? DBNull.Value });
+
+        var list = new List<TreasuryReversalRequestDto>();
+        await using var r = await cmd.ExecuteReaderAsync(cancellationToken);
+        while (await r.ReadAsync(cancellationToken))
+        {
+            list.Add(ReadTreasuryReversal(r));
+        }
+
+        return list;
+    }
+
+    private static TreasuryReversalRequestDto ReadTreasuryReversal(NpgsqlDataReader r) =>
+        new(
+            r.GetGuid(0), r.GetGuid(1), r.GetFieldValue<DateOnly>(2), r.GetString(3),
+            r.GetString(4), r.GetGuid(5),
+            r.IsDBNull(6) ? null : r.GetGuid(6),
+            r.IsDBNull(7) ? null : r.GetGuid(7),
+            r.GetFieldValue<DateTimeOffset>(8),
+            r.IsDBNull(9) ? null : r.GetFieldValue<DateTimeOffset>(9));
+
     public async Task<IReadOnlyList<SubledgerParityCheckDto>> ComputeChecksAsync(
         Func<string, Task<decimal>> getGlBalanceByRoleAsync,
         CancellationToken cancellationToken)

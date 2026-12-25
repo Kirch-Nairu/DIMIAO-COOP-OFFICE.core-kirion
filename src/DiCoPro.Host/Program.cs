@@ -80,6 +80,7 @@ builder.Services.AddSingleton(sp =>
 });
 builder.Services.AddScoped<IUnitOfWork, PostgresUnitOfWork>();
 builder.Services.AddScoped<CutOffMigrationService>();
+builder.Services.AddScoped<CapitalDebtOffsetService>();
 builder.Services.AddSingleton<EncryptedBackupService>();
 builder.Services.AddHostedService<ScheduledBackupHostedService>();
 
@@ -295,6 +296,9 @@ api.MapGet("/dashboard/summary", async (
         parity
     });
 });
+
+api.MapPost("/capital/debt-offset", async (CapitalDebtOffsetRequest req, CapitalDebtOffsetService svc, CancellationToken ct) =>
+    Results.Created("/api/v1/capital/debt-offset", await svc.ExecuteCbuDebtOffsetAsync(req, ct)));
 
 var migrationGroup = api.MapGroup("/migration");
 

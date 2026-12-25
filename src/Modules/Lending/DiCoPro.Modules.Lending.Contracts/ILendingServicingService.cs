@@ -36,7 +36,8 @@ public sealed record RestructureLoanCommand(
     decimal? NewMonthlyInterestRate,
     string? InterestMethod,
     string BoardResolutionRef,
-    string Reason);
+    string Reason,
+    string? ArrearsMode = null);
 
 public sealed record LoanRestructureDto(
     Guid Id,
@@ -52,7 +53,13 @@ public sealed record LoanRestructureDto(
     string Reason,
     Guid SupersedesScheduleVersionId,
     Guid NewScheduleVersionId,
-    DateTimeOffset CreatedAtUtc);
+    DateTimeOffset CreatedAtUtc,
+    string ArrearsMode = "CASH_FIRST_ONLY",
+    decimal WaivedInterest = 0m,
+    decimal WaivedPenalty = 0m,
+    decimal CapitalizedInterest = 0m,
+    decimal CapitalizedPenalty = 0m,
+    Guid? JournalEntryId = null);
 
 public interface ILendingServicingService
 {

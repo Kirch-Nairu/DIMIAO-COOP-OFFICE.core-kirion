@@ -40,9 +40,9 @@ public sealed class PhysicalSerialRegistryService(
             cmd.Transaction = unitOfWork.CurrentTransaction;
             cmd.CommandText = """
                 INSERT INTO documents.serial_registry
-                    (id, serial_type, serial_no, source_module, source_entity_id, registered_by_user_id, registered_at_utc)
+                    (id, serial_type, serial_no, source_module, source_entity_id, status, registered_by_user_id, registered_at_utc)
                 VALUES
-                    (@id, @stype, @sno, @smod, @seid, @uid, @now);
+                    (@id, @stype, @sno, @smod, @seid, 'ACTIVE', @uid, @now);
                 """;
             cmd.Parameters.AddWithValue("id", id);
             cmd.Parameters.AddWithValue("stype", sType);
@@ -57,10 +57,35 @@ public sealed class PhysicalSerialRegistryService(
         {
             throw new ConflictOperationException(
                 "DUPLICATE_SERIAL_NO",
-                $"Physical serial '{sType} {sNo}' has already been used on another transaction.");
+                $"Physical serial '{sType} {sNo}' has already been used (active or permanently VOIDED) and cannot be reused.");
         }
 
-        return new PhysicalSerialDto(id, sType, sNo, sourceModule, sourceEntityId, now);
+        return new PhysicalSerialDto(id, sType, sNo, sourceModule, sourceEntityId, now, "ACTIVE", null, null);
+    }
+
+    public async Task<int> VoidSerialBySourceInActiveTxAsync(
+        string sourceModule,
+        string sourceEntityId,
+        string reason,
+        CancellationToken cancellationToken)
+    {
+        actorContext.RequireAuthenticated();
+        await using var cmd = unitOfWork.Connection.CreateCommand();
+        cmd.Transaction = unitOfWork.CurrentTransaction;
+        cmd.CommandText = """
+            UPDATE documents.serial_registry
+            SET status = 'VOIDED',
+                voided_at_utc = @now,
+                voided_reason = @reason
+            WHERE source_module = @smod
+              AND source_entity_id = @seid
+              AND status = 'ACTIVE';
+            """;
+        cmd.Parameters.AddWithValue("now", clock.UtcNow);
+        cmd.Parameters.AddWithValue("reason", string.IsNullOrWhiteSpace(reason) ? "Transaction reversed/voided" : reason.Trim());
+        cmd.Parameters.AddWithValue("smod", sourceModule);
+        cmd.Parameters.AddWithValue("seid", sourceEntityId);
+        return await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
     public async Task<IReadOnlyList<PhysicalSerialDto>> ListSerialsAsync(string? serialType, CancellationToken cancellationToken)
@@ -71,7 +96,7 @@ public sealed class PhysicalSerialRegistryService(
         await using var cmd = unitOfWork.Connection.CreateCommand();
         cmd.Transaction = unitOfWork.CurrentTransaction;
         cmd.CommandText = """
-            SELECT id, serial_type, serial_no, source_module, source_entity_id, registered_at_utc
+            SELECT id, serial_type, serial_no, source_module, source_entity_id, registered_at_utc, status, voided_at_utc, voided_reason
             FROM documents.serial_registry
             WHERE (@stype IS NULL OR serial_type = @stype)
             ORDER BY registered_at_utc DESC
@@ -86,7 +111,10 @@ public sealed class PhysicalSerialRegistryService(
         {
             list.Add(new PhysicalSerialDto(
                 reader.GetGuid(0), reader.GetString(1), reader.GetString(2),
-                reader.GetString(3), reader.GetString(4), reader.GetFieldValue<DateTimeOffset>(5)));
+                reader.GetString(3), reader.GetString(4), reader.GetFieldValue<DateTimeOffset>(5),
+                reader.GetString(6),
+                reader.IsDBNull(7) ? null : reader.GetFieldValue<DateTimeOffset>(7),
+                reader.IsDBNull(8) ? null : reader.GetString(8)));
         }
 
         return list;

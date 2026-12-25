@@ -68,6 +68,8 @@ export function formatStatusLabel(status: string): string {
     APPROVED: 'Approved',
     PAST_DUE: 'Past Due',
     RESTRUCTURED: 'Restructured',
+    UNDER_COLLECTION: 'Under Collection',
+    WRITTEN_OFF: 'Written Off',
     PAID_OFF: 'Paid Off',
     REJECTED: 'Rejected',
     PENDING_APPROVAL: 'Pending Approval',

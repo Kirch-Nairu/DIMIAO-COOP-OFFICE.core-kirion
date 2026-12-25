@@ -56,6 +56,18 @@ public sealed record RecordTreasuryMovementCommand(
     Guid? JournalEntryId = null,
     bool AllowNegativeBalance = false);
 
+public sealed record TreasuryReversalRequestDto(
+    Guid Id,
+    Guid TransactionId,
+    DateOnly BusinessDate,
+    string Reason,
+    string Status,
+    Guid PreparedByUserId,
+    Guid? ApprovedByUserId,
+    Guid? ReversalJournalEntryId,
+    DateTimeOffset CreatedAtUtc,
+    DateTimeOffset? DecidedAtUtc);
+
 public sealed record TreasuryDashboardStatsDto(
     decimal CashTotal,
     decimal BankTotal,
@@ -97,5 +109,8 @@ public interface ITreasuryService
         string? slipRef,
         string remarks,
         CancellationToken cancellationToken);
+    Task<TreasuryReversalRequestDto> RequestTransactionReversalAsync(Guid transactionId, DateOnly businessDate, string reason, CancellationToken cancellationToken);
+    Task<TreasuryReversalRequestDto> ApproveTransactionReversalAsync(Guid transactionId, CancellationToken cancellationToken);
+    Task<IReadOnlyList<TreasuryReversalRequestDto>> ListTransactionReversalsAsync(string? status, CancellationToken cancellationToken);
     Task<TreasuryDashboardStatsDto> GetDashboardStatsAsync(CancellationToken cancellationToken);
 }

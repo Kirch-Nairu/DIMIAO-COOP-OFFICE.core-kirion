@@ -22,6 +22,7 @@ public sealed class LendingModuleInstaller : IModuleInstaller
         services.AddScoped<LendingService>();
         services.AddScoped<ILendingService>(sp => sp.GetRequiredService<LendingService>());
         services.AddScoped<ISubledgerParityProvider>(sp => sp.GetRequiredService<LendingService>());
+        services.AddScoped<IMemberLoanObligationLookup, MemberLoanObligationLookup>();
         services.AddScoped<LoanServicingService>();
         services.AddScoped<ILendingServicingService>(sp => sp.GetRequiredService<LoanServicingService>());
     }
@@ -59,12 +60,41 @@ public sealed class LendingModuleInstaller : IModuleInstaller
         group.MapPost("/{id:guid}/approve", async (Guid id, LendingService svc, CancellationToken ct) =>
             Results.Ok(await svc.ApproveLoanAsync(id, ct)));
 
+        group.MapPost("/{id:guid}/reject", async (Guid id, RejectLoanRequest req, LendingService svc, CancellationToken ct) =>
+            Results.Ok(await svc.RejectLoanAsync(id, req.Reason, ct)));
+
         group.MapPost("/{id:guid}/release", async (Guid id, ReleaseLoanRequest req, LendingService svc, IBusinessClock clock, CancellationToken ct) =>
-            Results.Ok(await svc.ReleaseLoanAsync(id, req.CashBankAccountId, req.ReleaseDate ?? clock.BusinessDate, req.CvRef, ct)));
+            Results.Ok(await svc.ReleaseLoanAsync(id, req.CashBankAccountId, req.ReleaseDate ?? clock.BusinessDate, req.CvRef, ct, req.PnRef)));
+
+        group.MapPost("/{id:guid}/under-collection", async (Guid id, UnderCollectionRequest? req, LendingService svc, CancellationToken ct) =>
+            Results.Ok(await svc.MarkLoanUnderCollectionAsync(id, req?.Notes, ct)));
+
+        group.MapPut("/{id:guid}/follow-up", async (Guid id, FollowUpRequest req, LendingService svc, IBusinessClock clock, CancellationToken ct) =>
+            Results.Ok(await svc.UpdateLoanFollowUpAsync(id, req.FollowUpDate ?? clock.BusinessDate, req.Notes, ct)));
+
+        group.MapPost("/{id:guid}/write-off", async (Guid id, WriteOffLoanRequest req, LendingService svc, IBusinessClock clock, CancellationToken ct) =>
+            Results.Ok(await svc.WriteOffLoanAsync(id, req.BusinessDate ?? clock.BusinessDate, req.BoardResolutionRef, req.Reason, ct)));
+
+        group.MapGet("/{id:guid}/early-payoff-quote", async (Guid id, DateOnly? payoffDate, LendingService svc, IBusinessClock clock, CancellationToken ct) =>
+            Results.Ok(await svc.GetEarlyPayoffQuoteAsync(id, payoffDate ?? clock.BusinessDate, ct)));
+
+        group.MapPost("/{id:guid}/early-payoff", async (Guid id, EarlyPayoffRequest req, LendingService svc, IBusinessClock clock, CancellationToken ct) =>
+            Results.Created($"/api/v1/loans/{id}/payments", await svc.SettleEarlyFullPayoffAsync(
+                id, req.CashBankAccountId, req.PayoffDate ?? clock.BusinessDate, req.OrRef, ct)));
 
         group.MapPost("/{id:guid}/payments", async (Guid id, RecordLoanPaymentRequest req, LendingService svc, IBusinessClock clock, CancellationToken ct) =>
             Results.Created($"/api/v1/loans/{id}/payments", await svc.RecordLoanPaymentAsync(
                 id, req.CashBankAccountId, req.BusinessDate ?? clock.BusinessDate, req.Amount, req.OrRef, ct)));
+
+        group.MapGet("/reversals", async (string? status, LendingService svc, CancellationToken ct) =>
+            Results.Ok(await svc.ListLoanPaymentReversalsAsync(status, ct)));
+
+        group.MapPost("/{loanId:guid}/payments/{paymentId:guid}/reverse-request", async (Guid loanId, Guid paymentId, ReverseLoanPaymentRequest req, LendingService svc, IBusinessClock clock, CancellationToken ct) =>
+            Results.Created($"/api/v1/loans/{loanId}/payments/{paymentId}/reverse-request", await svc.RequestLoanPaymentReversalAsync(
+                loanId, paymentId, req.BusinessDate ?? clock.BusinessDate, req.Reason, ct)));
+
+        group.MapPost("/{loanId:guid}/payments/{paymentId:guid}/approve", async (Guid loanId, Guid paymentId, LendingService svc, CancellationToken ct) =>
+            Results.Ok(await svc.ApproveLoanPaymentReversalAsync(loanId, paymentId, ct)));
 
         group.MapGet("/servicing/past-due", async (DateOnly? asOfDate, LoanServicingService svc, IBusinessClock clock, CancellationToken ct) =>
             Results.Ok(await svc.GetPastDueMonitorAsync(asOfDate ?? clock.BusinessDate, ct)));
@@ -84,7 +114,7 @@ public sealed class LendingModuleInstaller : IModuleInstaller
         group.MapPost("/{id:guid}/restructure", async (Guid id, RestructureRequest req, LoanServicingService svc, IBusinessClock clock, CancellationToken ct) =>
             Results.Created($"/api/v1/loans/{id}/restructures", await svc.RestructureLoanAsync(new RestructureLoanCommand(
                 id, req.RestructureDate ?? clock.BusinessDate, req.NewTermMonths, req.NewMonthlyInterestRate,
-                req.InterestMethod, req.BoardResolutionRef, req.Reason), ct)));
+                req.InterestMethod, req.BoardResolutionRef, req.Reason, req.ArrearsMode), ct)));
     }
 
     public async Task EnsureSchemaAsync(NpgsqlConnection migrationConnection, string appRoleName, CancellationToken cancellationToken)
@@ -115,17 +145,34 @@ public sealed class LendingModuleInstaller : IModuleInstaller
                 term_months INT NOT NULL CHECK (term_months >= 1),
                 remaining_principal NUMERIC(14,2) NOT NULL CHECK (remaining_principal >= 0),
                 restructure_count INT NOT NULL DEFAULT 0,
-                status TEXT NOT NULL CHECK (status IN ('APPLIED', 'APPROVED', 'ACTIVE', 'PAST_DUE', 'RESTRUCTURED', 'PAID_OFF', 'REJECTED')),
+                status TEXT NOT NULL CHECK (status IN ('APPLIED', 'APPROVED', 'ACTIVE', 'PAST_DUE', 'RESTRUCTURED', 'UNDER_COLLECTION', 'WRITTEN_OFF', 'PAID_OFF', 'REJECTED')),
                 application_date DATE NOT NULL,
                 release_date DATE NULL,
                 maturity_date DATE NULL,
                 release_cash_bank_account_id UUID NULL,
                 release_journal_entry_id UUID NULL,
+                pn_ref TEXT NULL,
+                co_makers_jsonb JSONB NULL,
+                collateral_notes TEXT NULL,
+                payment_method TEXT NULL,
+                other_charges NUMERIC(14,2) NOT NULL DEFAULT 0,
+                last_follow_up_date DATE NULL,
+                follow_up_notes TEXT NULL,
                 prepared_by_user_id UUID NOT NULL,
                 approved_by_user_id UUID NULL,
                 created_at_utc TIMESTAMPTZ NOT NULL,
                 updated_at_utc TIMESTAMPTZ NOT NULL
             );
+
+            ALTER TABLE lending.loans ADD COLUMN IF NOT EXISTS pn_ref TEXT NULL;
+            ALTER TABLE lending.loans ADD COLUMN IF NOT EXISTS co_makers_jsonb JSONB NULL;
+            ALTER TABLE lending.loans ADD COLUMN IF NOT EXISTS collateral_notes TEXT NULL;
+            ALTER TABLE lending.loans ADD COLUMN IF NOT EXISTS payment_method TEXT NULL;
+            ALTER TABLE lending.loans ADD COLUMN IF NOT EXISTS other_charges NUMERIC(14,2) NOT NULL DEFAULT 0;
+            ALTER TABLE lending.loans ADD COLUMN IF NOT EXISTS last_follow_up_date DATE NULL;
+            ALTER TABLE lending.loans ADD COLUMN IF NOT EXISTS follow_up_notes TEXT NULL;
+            ALTER TABLE lending.loans DROP CONSTRAINT IF EXISTS loans_status_check;
+            ALTER TABLE lending.loans ADD CONSTRAINT loans_status_check CHECK (status IN ('APPLIED', 'APPROVED', 'ACTIVE', 'PAST_DUE', 'RESTRUCTURED', 'UNDER_COLLECTION', 'WRITTEN_OFF', 'PAID_OFF', 'REJECTED'));
 
             CREATE INDEX IF NOT EXISTS ix_loans_member ON lending.loans (member_id);
             CREATE INDEX IF NOT EXISTS ix_loans_status ON lending.loans (status);
@@ -192,6 +239,8 @@ public sealed class LendingModuleInstaller : IModuleInstaller
                 loan_id UUID NOT NULL REFERENCES lending.loans(id),
                 installment_id UUID NOT NULL REFERENCES lending.loan_installments(id),
                 as_of_date DATE NOT NULL,
+                billing_period_yyyymm TEXT NULL,
+                penalty_basis TEXT NULL,
                 days_past_due INT NOT NULL CHECK (days_past_due > 0),
                 suggested_amount NUMERIC(14,2) NOT NULL CHECK (suggested_amount >= 0),
                 approved_amount NUMERIC(14,2) NULL CHECK (approved_amount IS NULL OR approved_amount >= 0),
@@ -202,6 +251,9 @@ public sealed class LendingModuleInstaller : IModuleInstaller
                 created_at_utc TIMESTAMPTZ NOT NULL,
                 decided_at_utc TIMESTAMPTZ NULL
             );
+
+            ALTER TABLE lending.loan_penalty_reviews ADD COLUMN IF NOT EXISTS billing_period_yyyymm TEXT NULL;
+            ALTER TABLE lending.loan_penalty_reviews ADD COLUMN IF NOT EXISTS penalty_basis TEXT NULL;
 
             CREATE TABLE IF NOT EXISTS lending.loan_restructures (
                 id UUID PRIMARY KEY,
@@ -215,6 +267,12 @@ public sealed class LendingModuleInstaller : IModuleInstaller
                 interest_method TEXT NOT NULL CHECK (interest_method IN ('FLAT_ADD_ON', 'DIMINISHING_BALANCE')),
                 board_resolution_ref TEXT NOT NULL,
                 reason TEXT NOT NULL,
+                arrears_mode TEXT NOT NULL DEFAULT 'CASH_FIRST_ONLY',
+                waived_interest NUMERIC(14,2) NOT NULL DEFAULT 0,
+                waived_penalty NUMERIC(14,2) NOT NULL DEFAULT 0,
+                capitalized_interest NUMERIC(14,2) NOT NULL DEFAULT 0,
+                capitalized_penalty NUMERIC(14,2) NOT NULL DEFAULT 0,
+                journal_entry_id UUID NULL,
                 supersedes_schedule_version_id UUID NOT NULL REFERENCES lending.loan_schedule_versions(id),
                 new_schedule_version_id UUID NOT NULL REFERENCES lending.loan_schedule_versions(id),
                 prepared_by_user_id UUID NOT NULL,
@@ -223,12 +281,37 @@ public sealed class LendingModuleInstaller : IModuleInstaller
                 UNIQUE (loan_id, restructure_no)
             );
 
+            ALTER TABLE lending.loan_restructures ADD COLUMN IF NOT EXISTS arrears_mode TEXT NOT NULL DEFAULT 'CASH_FIRST_ONLY';
+            ALTER TABLE lending.loan_restructures ADD COLUMN IF NOT EXISTS waived_interest NUMERIC(14,2) NOT NULL DEFAULT 0;
+            ALTER TABLE lending.loan_restructures ADD COLUMN IF NOT EXISTS waived_penalty NUMERIC(14,2) NOT NULL DEFAULT 0;
+            ALTER TABLE lending.loan_restructures ADD COLUMN IF NOT EXISTS capitalized_interest NUMERIC(14,2) NOT NULL DEFAULT 0;
+            ALTER TABLE lending.loan_restructures ADD COLUMN IF NOT EXISTS capitalized_penalty NUMERIC(14,2) NOT NULL DEFAULT 0;
+            ALTER TABLE lending.loan_restructures ADD COLUMN IF NOT EXISTS journal_entry_id UUID NULL;
+
+            CREATE TABLE IF NOT EXISTS lending.loan_payment_reversal_requests (
+                id UUID PRIMARY KEY,
+                payment_id UUID NOT NULL REFERENCES lending.loan_payments(id),
+                loan_id UUID NOT NULL REFERENCES lending.loans(id),
+                business_date DATE NOT NULL,
+                reason TEXT NOT NULL,
+                status TEXT NOT NULL CHECK (status IN ('PENDING_APPROVAL', 'APPROVED', 'REJECTED')),
+                prepared_by_user_id UUID NOT NULL,
+                approved_by_user_id UUID NULL,
+                reversal_journal_entry_id UUID NULL,
+                created_at_utc TIMESTAMPTZ NOT NULL,
+                decided_at_utc TIMESTAMPTZ NULL
+            );
+
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_loan_pay_rev_active
+                ON lending.loan_payment_reversal_requests (payment_id)
+                WHERE status IN ('PENDING_APPROVAL', 'APPROVED');
+
             GRANT USAGE ON SCHEMA lending TO "{appRoleName}";
             GRANT USAGE, SELECT ON SEQUENCE lending.loan_no_seq, lending.loan_pay_seq TO "{appRoleName}";
-            GRANT SELECT, INSERT, UPDATE ON lending.loans, lending.loan_schedule_versions, lending.loan_installments, lending.loan_penalty_reviews TO "{appRoleName}";
+            GRANT SELECT, INSERT, UPDATE ON lending.loans, lending.loan_schedule_versions, lending.loan_installments, lending.loan_penalty_reviews, lending.loan_payment_reversal_requests TO "{appRoleName}";
             GRANT SELECT, INSERT ON lending.loan_payments, lending.loan_payment_allocations, lending.loan_restructures TO "{appRoleName}";
             REVOKE UPDATE, DELETE, TRUNCATE ON lending.loan_payments, lending.loan_payment_allocations, lending.loan_restructures FROM "{appRoleName}";
-            REVOKE DELETE, TRUNCATE ON lending.loans, lending.loan_schedule_versions, lending.loan_installments, lending.loan_penalty_reviews FROM "{appRoleName}";
+            REVOKE DELETE, TRUNCATE ON lending.loans, lending.loan_schedule_versions, lending.loan_installments, lending.loan_penalty_reviews, lending.loan_payment_reversal_requests FROM "{appRoleName}";
             """;
 
         await using var cmd = migrationConnection.CreateCommand();
@@ -236,9 +319,15 @@ public sealed class LendingModuleInstaller : IModuleInstaller
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    public sealed record ReleaseLoanRequest(Guid CashBankAccountId, DateOnly? ReleaseDate, string? CvRef);
+    public sealed record RejectLoanRequest(string Reason);
+    public sealed record ReleaseLoanRequest(Guid CashBankAccountId, DateOnly? ReleaseDate, string? CvRef, string? PnRef = null);
+    public sealed record UnderCollectionRequest(string? Notes);
+    public sealed record FollowUpRequest(DateOnly? FollowUpDate, string Notes);
+    public sealed record WriteOffLoanRequest(DateOnly? BusinessDate, string BoardResolutionRef, string Reason);
+    public sealed record EarlyPayoffRequest(Guid CashBankAccountId, DateOnly? PayoffDate, string? OrRef);
     public sealed record RecordLoanPaymentRequest(Guid CashBankAccountId, DateOnly? BusinessDate, decimal Amount, string? OrRef);
+    public sealed record ReverseLoanPaymentRequest(DateOnly? BusinessDate, string Reason);
     public sealed record GeneratePenaltiesRequest(DateOnly? AsOfDate);
     public sealed record DecidePenaltyRequest(string Decision, decimal? ApprovedAmount, string Reason);
-    public sealed record RestructureRequest(DateOnly? RestructureDate, int? NewTermMonths, decimal? NewMonthlyInterestRate, string? InterestMethod, string BoardResolutionRef, string Reason);
+    public sealed record RestructureRequest(DateOnly? RestructureDate, int? NewTermMonths, decimal? NewMonthlyInterestRate, string? InterestMethod, string BoardResolutionRef, string Reason, string? ArrearsMode = null);
 }

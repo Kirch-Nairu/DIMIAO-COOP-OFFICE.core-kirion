@@ -1,8 +1,8 @@
 import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowDownCircle, ArrowUpCircle, CheckCircle2, Wallet } from 'lucide-react';
+import { ArrowDownCircle, ArrowUpCircle, CheckCircle2, RotateCcw, Users, Wallet, XCircle } from 'lucide-react';
 import { apiRequest, createIdempotencyKey, formatPhp, getManilaBusinessDate } from '../../shared/apiClient';
-import { EmptyState, MemberAutocomplete, NoticeBanner, StatusBadge } from '../../shared/components';
+import { EmptyState, MemberAutocomplete, ModalDialog, NoticeBanner, StatusBadge } from '../../shared/components';
 import { formatStatusLabel } from '../../shared/coopLabels';
 
 interface MemberSummary {
@@ -45,6 +45,27 @@ interface WithdrawalRequest {
   amount: number;
   businessDate: string;
   cvRef: string | null;
+  boardResolutionRef: string | null;
+  reason: string;
+  status: string;
+}
+
+interface MemberCapitalBalanceRow {
+  memberId: string;
+  memberCode: string;
+  fullName: string;
+  membershipStatus: string;
+  cbuBalance: number;
+  savingsBalance: number;
+  totalBalance: number;
+}
+
+interface CapitalReversalRequest {
+  id: string;
+  entryId: string;
+  memberId: string;
+  accountType: string;
+  businessDate: string;
   reason: string;
   status: string;
 }
@@ -60,11 +81,25 @@ export function CapitalDepositsPage() {
   const [cashBankAccountId, setCashBankAccountId] = useState('');
   const [amount, setAmount] = useState('');
   const [orCvRef, setOrCvRef] = useState('');
+  const [boardResolutionRef, setBoardResolutionRef] = useState('');
   const [remarks, setRemarks] = useState('');
   const [businessDate, setBusinessDate] = useState(getManilaBusinessDate());
   const [depositIdemKey, setDepositIdemKey] = useState(() => createIdempotencyKey());
   const [withdrawIdemKey, setWithdrawIdemKey] = useState(() => createIdempotencyKey());
   const [notice, setNotice] = useState<{ tone: 'info' | 'success' | 'error'; text: string } | null>(null);
+
+  // Reject withdrawal modal
+  const [rejectTarget, setRejectTarget] = useState<WithdrawalRequest | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
+
+  // Reverse deposit modal
+  const [reverseTarget, setReverseTarget] = useState<CapitalLedgerEntry | null>(null);
+  const [reverseReason, setReverseReason] = useState('');
+  const [reverseDate, setReverseDate] = useState(getManilaBusinessDate());
+
+  // All-members balances toggle & search
+  const [showAllBalances, setShowAllBalances] = useState(false);
+  const [balancesSearch, setBalancesSearch] = useState('');
 
   const membersQuery = useQuery({
     queryKey: ['capital-members'],
@@ -92,6 +127,29 @@ export function CapitalDepositsPage() {
     queryKey: ['capital-withdrawals'],
     queryFn: () => apiRequest<WithdrawalRequest[]>('/api/v1/capital/withdrawals'),
   });
+
+  const reversalsQuery = useQuery({
+    queryKey: ['capital-reversals'],
+    queryFn: () => apiRequest<CapitalReversalRequest[]>('/api/v1/capital/reversals'),
+  });
+
+  const allBalancesQuery = useQuery({
+    queryKey: ['capital-all-balances'],
+    queryFn: () => apiRequest<MemberCapitalBalanceRow[]>('/api/v1/capital/balances'),
+    enabled: showAllBalances,
+  });
+
+  const filteredBalances = useMemo(() => {
+    const q = balancesSearch.trim().toLowerCase();
+    const rows = allBalancesQuery.data ?? [];
+    if (!q) return rows;
+    return rows.filter(
+      (r) =>
+        r.memberCode.toLowerCase().includes(q) ||
+        r.fullName.toLowerCase().includes(q) ||
+        r.membershipStatus.toLowerCase().includes(q),
+    );
+  }, [allBalancesQuery.data, balancesSearch]);
 
   const memberById = useMemo(() => {
     const map = new Map<string, MemberSummary>();
@@ -154,6 +212,7 @@ export function CapitalDepositsPage() {
           businessDate,
           amount: numericAmt,
           cvRef: orCvRef.trim() || null,
+          boardResolutionRef: boardResolutionRef.trim() || null,
           reason: remarks.trim(),
         }),
       });
@@ -162,6 +221,7 @@ export function CapitalDepositsPage() {
       setWithdrawIdemKey(createIdempotencyKey());
       setAmount('');
       setOrCvRef('');
+      setBoardResolutionRef('');
       setRemarks('');
       qc.invalidateQueries({ queryKey: ['capital-withdrawals'] });
       qc.invalidateQueries({ queryKey: ['capital-member-accounts', memberId] });
@@ -189,8 +249,65 @@ export function CapitalDepositsPage() {
       qc.invalidateQueries({ queryKey: ['capital-member-accounts'] });
       qc.invalidateQueries({ queryKey: ['capital-member-ledger'] });
       qc.invalidateQueries({ queryKey: ['capital-treasury'] });
+      qc.invalidateQueries({ queryKey: ['capital-all-balances'] });
       qc.invalidateQueries({ queryKey: ['dash-withdrawals'] });
       setNotice({ tone: 'success', text: 'Withdrawal approved, disbursed, and posted atomically to GL & Treasury.' });
+    },
+    onError: (e: Error) => setNotice({ tone: 'error', text: e.message }),
+  });
+
+  const rejectWithdrawalMutation = useMutation({
+    mutationFn: () => {
+      if (!rejectTarget) return Promise.reject(new Error('No withdrawal selected.'));
+      if (!rejectReason.trim()) return Promise.reject(new Error('Enter a documented rejection reason.'));
+      return apiRequest(`/api/v1/capital/withdrawals/${rejectTarget.id}/reject`, {
+        method: 'POST',
+        body: JSON.stringify({ reason: rejectReason.trim() }),
+      });
+    },
+    onSuccess: () => {
+      setRejectTarget(null);
+      setRejectReason('');
+      qc.invalidateQueries({ queryKey: ['capital-withdrawals'] });
+      qc.invalidateQueries({ queryKey: ['dash-withdrawals'] });
+      setNotice({ tone: 'success', text: 'Withdrawal request rejected.' });
+    },
+    onError: (e: Error) => setNotice({ tone: 'error', text: e.message }),
+  });
+
+  const requestReversalMutation = useMutation({
+    mutationFn: () => {
+      if (!reverseTarget) return Promise.reject(new Error('No deposit entry selected.'));
+      if (!reverseReason.trim()) return Promise.reject(new Error('Enter a documented reversal reason.'));
+      return apiRequest(`/api/v1/capital/entries/${reverseTarget.id}/reverse-request`, {
+        method: 'POST',
+        idempotencyKey: createIdempotencyKey(),
+        body: JSON.stringify({ businessDate: reverseDate, reason: reverseReason.trim() }),
+      });
+    },
+    onSuccess: () => {
+      setReverseTarget(null);
+      setReverseReason('');
+      qc.invalidateQueries({ queryKey: ['capital-reversals'] });
+      setNotice({ tone: 'success', text: 'Deposit reversal request submitted for dual-control approval.' });
+    },
+    onError: (e: Error) => setNotice({ tone: 'error', text: e.message }),
+  });
+
+  const approveReversalMutation = useMutation({
+    mutationFn: (entryId: string) =>
+      apiRequest(`/api/v1/capital/entries/${entryId}/approve`, {
+        method: 'POST',
+        idempotencyKey: `approve-cap-rev-${entryId}`,
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['capital-reversals'] });
+      qc.invalidateQueries({ queryKey: ['capital-member-accounts'] });
+      qc.invalidateQueries({ queryKey: ['capital-member-ledger'] });
+      qc.invalidateQueries({ queryKey: ['capital-treasury'] });
+      qc.invalidateQueries({ queryKey: ['capital-all-balances'] });
+      qc.invalidateQueries({ queryKey: ['dash-parity'] });
+      setNotice({ tone: 'success', text: 'Deposit reversal approved: subledger, treasury, GL, and BIR OR serial updated atomically.' });
     },
     onError: (e: Error) => setNotice({ tone: 'error', text: e.message }),
   });
@@ -357,6 +474,21 @@ export function CapitalDepositsPage() {
                 onChange={(e) => setRemarks(e.target.value)}
               />
             </div>
+
+            {activeTab === 'withdrawal' && accountType === 'CBU' ? (
+              <div>
+                <label htmlFor="cap-br-ref" className="block text-xs font-semibold">
+                  Board Resolution Ref (required for active CBU excess)
+                </label>
+                <input
+                  id="cap-br-ref"
+                  placeholder="e.g. BR-2026-014"
+                  className="mt-1 w-full rounded border border-[#C9CFD7] px-3 py-1.5 text-sm"
+                  value={boardResolutionRef}
+                  onChange={(e) => setBoardResolutionRef(e.target.value)}
+                />
+              </div>
+            ) : null}
           </div>
 
           <div className="mt-4">
@@ -408,6 +540,7 @@ export function CapitalDepositsPage() {
                     <th className="px-3 py-2">OR / CV</th>
                     <th className="px-3 py-2 text-right">Amount</th>
                     <th className="px-3 py-2 text-right">Running Balance</th>
+                    <th className="px-3 py-2 text-right">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#E2E5E9] tabular-nums">
@@ -420,6 +553,24 @@ export function CapitalDepositsPage() {
                       <td className="px-3 py-2 font-mono text-[#596375]">{e.orCvRef ?? '—'}</td>
                       <td className="px-3 py-2 text-right font-mono font-semibold">{formatPhp(e.amount)}</td>
                       <td className="px-3 py-2 text-right font-mono">{formatPhp(e.runningBalance)}</td>
+                      <td className="px-3 py-2 text-right">
+                        {e.entryType === 'DEPOSIT' && e.sourceModule === 'CapitalDeposits' ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setReverseTarget(e);
+                              setReverseReason('');
+                              setReverseDate(getManilaBusinessDate());
+                            }}
+                            className="inline-flex items-center gap-1 rounded border border-rose-300 px-2 py-0.5 text-[11px] font-semibold text-rose-700 hover:bg-rose-50"
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            Reverse
+                          </button>
+                        ) : (
+                          <span className="text-[#596375]">—</span>
+                        )}
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -471,13 +622,80 @@ export function CapitalDepositsPage() {
                       <td className="px-3 py-2"><StatusBadge status={w.status} /></td>
                       <td className="px-3 py-2 text-right">
                         {w.status === 'PENDING_APPROVAL' ? (
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={approveWithdrawalMutation.isPending}
+                              onClick={() => approveWithdrawalMutation.mutate(w.id)}
+                              className="rounded bg-emerald-700 px-3 py-1 text-[11px] font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+                            >
+                              Approve &amp; Disburse
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRejectTarget(w);
+                                setRejectReason('');
+                              }}
+                              className="inline-flex items-center gap-1 rounded border border-rose-300 px-2.5 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-50"
+                            >
+                              <XCircle className="h-3 w-3" />
+                              Reject
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="text-[#596375]">{w.status === 'REJECTED' ? 'Rejected' : 'Completed'}</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {/* Pending Deposit Reversals Queue */}
+      {(reversalsQuery.data ?? []).length > 0 ? (
+        <section className="rounded-lg border border-[#E2E5E9] bg-white p-5">
+          <div className="flex items-center gap-2">
+            <RotateCcw className="h-4 w-4 text-rose-700" />
+            <h3 className="text-sm font-bold text-[#1E3A5F]">Dual-Control Deposit Reversal Queue</h3>
+          </div>
+          <div className="mt-3 overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-[#E2E5E9] bg-[#F7F7F5] text-[#596375]">
+                <tr>
+                  <th className="px-3 py-2">Date</th>
+                  <th className="px-3 py-2">Member</th>
+                  <th className="px-3 py-2">Account</th>
+                  <th className="px-3 py-2">Reason</th>
+                  <th className="px-3 py-2">Status</th>
+                  <th className="px-3 py-2 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E2E5E9]">
+                {(reversalsQuery.data ?? []).map((r) => {
+                  const m = memberById.get(r.memberId);
+                  return (
+                    <tr key={r.id}>
+                      <td className="px-3 py-2 font-mono whitespace-nowrap">{r.businessDate}</td>
+                      <td className="px-3 py-2 font-semibold">
+                        {m ? `${m.memberCode} — ${m.fullName}` : r.memberId.slice(0, 8)}
+                      </td>
+                      <td className="px-3 py-2"><StatusBadge status={r.accountType} /></td>
+                      <td className="px-3 py-2 text-[#596375]">{r.reason}</td>
+                      <td className="px-3 py-2"><StatusBadge status={r.status} /></td>
+                      <td className="px-3 py-2 text-right">
+                        {r.status === 'PENDING_APPROVAL' ? (
                           <button
                             type="button"
-                            disabled={approveWithdrawalMutation.isPending}
-                            onClick={() => approveWithdrawalMutation.mutate(w.id)}
-                            className="rounded bg-emerald-700 px-3 py-1 text-[11px] font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+                            disabled={approveReversalMutation.isPending}
+                            onClick={() => approveReversalMutation.mutate(r.entryId)}
+                            className="rounded bg-rose-700 px-3 py-1 text-[11px] font-semibold text-white hover:bg-rose-800 disabled:opacity-50"
                           >
-                            Approve &amp; Disburse
+                            Approve Reversal
                           </button>
                         ) : (
                           <span className="text-[#596375]">Completed</span>
@@ -489,8 +707,166 @@ export function CapitalDepositsPage() {
               </tbody>
             </table>
           </div>
-        )}
+        </section>
+      ) : null}
+
+      {/* All-Members CBU & Savings Schedule */}
+      <section className="rounded-lg border border-[#E2E5E9] bg-white p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Users className="h-4 w-4 text-[#1E3A5F]" />
+            <h3 className="text-sm font-bold text-[#1E3A5F]">All-Members CBU &amp; Savings Schedule</h3>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowAllBalances((prev) => !prev)}
+            className="rounded border border-[#C9CFD7] px-3 py-1 text-xs font-semibold text-[#1E3A5F] hover:bg-[#F4F5F7]"
+          >
+            {showAllBalances ? 'Hide Schedule' : 'Load All-Members Schedule'}
+          </button>
+        </div>
+        {showAllBalances ? (
+          <div className="mt-3 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <input
+                type="search"
+                placeholder="Filter by member code, name, or status..."
+                className="w-full max-w-xs rounded border border-[#C9CFD7] px-3 py-1.5 text-xs"
+                value={balancesSearch}
+                onChange={(e) => setBalancesSearch(e.target.value)}
+              />
+              <div className="flex gap-4 font-mono text-xs tabular-nums">
+                <span>
+                  CBU Total:{' '}
+                  <strong>{formatPhp(filteredBalances.reduce((s, r) => s + r.cbuBalance, 0))}</strong>
+                </span>
+                <span>
+                  Savings Total:{' '}
+                  <strong>{formatPhp(filteredBalances.reduce((s, r) => s + r.savingsBalance, 0))}</strong>
+                </span>
+              </div>
+            </div>
+            <div className="max-h-96 overflow-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="sticky top-0 border-b border-[#E2E5E9] bg-[#F7F7F5] text-[#596375]">
+                  <tr>
+                    <th className="px-3 py-2">Member Code</th>
+                    <th className="px-3 py-2">Full Name</th>
+                    <th className="px-3 py-2">Status</th>
+                    <th className="px-3 py-2 text-right">CBU Balance</th>
+                    <th className="px-3 py-2 text-right">Savings Balance</th>
+                    <th className="px-3 py-2 text-right">Combined</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E2E5E9] tabular-nums">
+                  {filteredBalances.map((r) => (
+                    <tr key={r.memberId}>
+                      <td className="px-3 py-2 font-mono">{r.memberCode}</td>
+                      <td className="px-3 py-2 font-semibold">{r.fullName}</td>
+                      <td className="px-3 py-2"><StatusBadge status={r.membershipStatus} /></td>
+                      <td className="px-3 py-2 text-right font-mono">{formatPhp(r.cbuBalance)}</td>
+                      <td className="px-3 py-2 text-right font-mono">{formatPhp(r.savingsBalance)}</td>
+                      <td className="px-3 py-2 text-right font-mono font-semibold">{formatPhp(r.totalBalance)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ) : null}
       </section>
+
+      {/* Reject Withdrawal Modal */}
+      {rejectTarget ? (
+        <ModalDialog
+          open
+          title="Reject Withdrawal Request"
+          subtitle={`Reject ${formatStatusLabel(rejectTarget.accountType)} withdrawal of ${formatPhp(rejectTarget.amount)}.`}
+          onClose={() => setRejectTarget(null)}
+        >
+          <div className="space-y-3">
+            <div>
+              <label htmlFor="cap-reject-reason" className="block text-xs font-semibold">Rejection Reason *</label>
+              <textarea
+                id="cap-reject-reason"
+                rows={3}
+                className="mt-1 w-full rounded border border-[#C9CFD7] px-3 py-2 text-sm"
+                placeholder="State documented reason for rejecting this withdrawal request..."
+                value={rejectReason}
+                onChange={(e) => setRejectReason(e.target.value)}
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setRejectTarget(null)}
+                className="rounded border border-[#C9CFD7] px-4 py-1.5 text-xs font-semibold text-[#596375]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={rejectWithdrawalMutation.isPending || !rejectReason.trim()}
+                onClick={() => rejectWithdrawalMutation.mutate()}
+                className="rounded bg-rose-700 px-4 py-1.5 text-xs font-semibold text-white hover:bg-rose-800 disabled:opacity-50"
+              >
+                {rejectWithdrawalMutation.isPending ? 'Rejecting...' : 'Confirm Rejection'}
+              </button>
+            </div>
+          </div>
+        </ModalDialog>
+      ) : null}
+
+      {/* Reverse Deposit Modal */}
+      {reverseTarget ? (
+        <ModalDialog
+          open
+          title="Request Deposit Reversal"
+          subtitle={`Submit a dual-control reversal request for ${reverseTarget.referenceNo} (${formatPhp(reverseTarget.amount)}). Once approved by a second officer, any linked BIR OR serial will be permanently VOIDED.`}
+          onClose={() => setReverseTarget(null)}
+        >
+          <div className="space-y-3">
+            <div>
+              <label htmlFor="cap-rev-date" className="block text-xs font-semibold">Reversal Business Date</label>
+              <input
+                id="cap-rev-date"
+                type="date"
+                className="mt-1 w-full rounded border border-[#C9CFD7] px-3 py-1.5 text-sm"
+                value={reverseDate}
+                onChange={(e) => setReverseDate(e.target.value)}
+              />
+            </div>
+            <div>
+              <label htmlFor="cap-rev-reason" className="block text-xs font-semibold">Reversal Reason *</label>
+              <textarea
+                id="cap-rev-reason"
+                rows={3}
+                className="mt-1 w-full rounded border border-[#C9CFD7] px-3 py-2 text-sm"
+                placeholder="e.g. Posted under wrong member account or wrong amount"
+                value={reverseReason}
+                onChange={(e) => setReverseReason(e.target.value)}
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setReverseTarget(null)}
+                className="rounded border border-[#C9CFD7] px-4 py-1.5 text-xs font-semibold text-[#596375]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={requestReversalMutation.isPending || !reverseReason.trim()}
+                onClick={() => requestReversalMutation.mutate()}
+                className="rounded bg-rose-700 px-4 py-1.5 text-xs font-semibold text-white hover:bg-rose-800 disabled:opacity-50"
+              >
+                {requestReversalMutation.isPending ? 'Submitting...' : 'Submit Reversal Request'}
+              </button>
+            </div>
+          </div>
+        </ModalDialog>
+      ) : null}
     </div>
   );
 }

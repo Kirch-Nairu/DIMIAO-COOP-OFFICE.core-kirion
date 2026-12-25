@@ -29,6 +29,10 @@ function resolveStatusTone(status: string): BadgeTone {
     case 'OPENING':
       return 'amber';
     case 'PAST_DUE':
+    case 'UNDER_COLLECTION':
+    case 'WRITTEN_OFF':
+    case 'VOIDED':
+    case 'REVERSED':
     case 'UNPAID':
     case 'REJECTED':
     case 'FAILED':

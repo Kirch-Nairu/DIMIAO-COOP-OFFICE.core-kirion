@@ -74,10 +74,19 @@ public sealed class DocumentsModuleInstaller : IModuleInstaller
                 serial_no TEXT NOT NULL,
                 source_module TEXT NOT NULL,
                 source_entity_id TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'VOIDED')),
+                voided_at_utc TIMESTAMPTZ NULL,
+                voided_reason TEXT NULL,
                 registered_by_user_id UUID NOT NULL,
                 registered_at_utc TIMESTAMPTZ NOT NULL,
                 UNIQUE (serial_type, serial_no)
             );
+
+            ALTER TABLE documents.serial_registry ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'ACTIVE';
+            ALTER TABLE documents.serial_registry ADD COLUMN IF NOT EXISTS voided_at_utc TIMESTAMPTZ NULL;
+            ALTER TABLE documents.serial_registry ADD COLUMN IF NOT EXISTS voided_reason TEXT NULL;
+            ALTER TABLE documents.serial_registry DROP CONSTRAINT IF EXISTS serial_registry_status_check;
+            ALTER TABLE documents.serial_registry ADD CONSTRAINT serial_registry_status_check CHECK (status IN ('ACTIVE', 'VOIDED'));
 
             CREATE TABLE IF NOT EXISTS documents.issued_documents (
                 id UUID PRIMARY KEY,
@@ -93,8 +102,10 @@ public sealed class DocumentsModuleInstaller : IModuleInstaller
 
             GRANT USAGE ON SCHEMA documents TO "{appRoleName}";
             GRANT USAGE, SELECT ON SEQUENCE documents.doc_no_seq TO "{appRoleName}";
-            GRANT SELECT, INSERT ON documents.serial_registry, documents.issued_documents TO "{appRoleName}";
-            REVOKE UPDATE, DELETE, TRUNCATE ON documents.serial_registry, documents.issued_documents FROM "{appRoleName}";
+            GRANT SELECT, INSERT, UPDATE ON documents.serial_registry TO "{appRoleName}";
+            GRANT SELECT, INSERT ON documents.issued_documents TO "{appRoleName}";
+            REVOKE DELETE, TRUNCATE ON documents.serial_registry FROM "{appRoleName}";
+            REVOKE UPDATE, DELETE, TRUNCATE ON documents.issued_documents FROM "{appRoleName}";
             """;
 
         await using var cmd = migrationConnection.CreateCommand();

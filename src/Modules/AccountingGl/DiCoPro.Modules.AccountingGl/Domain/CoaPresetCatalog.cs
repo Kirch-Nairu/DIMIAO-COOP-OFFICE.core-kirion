@@ -20,6 +20,7 @@ public static class CoaPresetCatalog
         new("11130", "1030", "Cash in Bank - General", "ASSET", "DEBIT", SystemAccountRoles.BankGeneral),
         new("11140", "1040", "Cash in Bank - Savings", "ASSET", "DEBIT", SystemAccountRoles.BankSavings),
         new("11410", "1100", "Loans Receivable - Members", "ASSET", "DEBIT", SystemAccountRoles.LoansReceivable),
+        new("11419", "1109", "Allowance for Probable Losses on Loans", "ASSET", "CREDIT", SystemAccountRoles.AllowanceForProbableLosses),
         new("11510", "1200", "Accounts Receivable - Trade & Patronage", "ASSET", "DEBIT", SystemAccountRoles.TradeAccountsReceivable),
         new("21310", "2010", "Accounts Payable", "LIABILITY", "CREDIT", SystemAccountRoles.AccountsPayable),
         new("21110", "2020", "Members' Savings Deposits", "LIABILITY", "CREDIT", SystemAccountRoles.MembersSavingsDeposits),
@@ -39,6 +40,7 @@ public static class CoaPresetCatalog
         new("50240", "6040", "Office and Administrative Expenses", "EXPENSE", "DEBIT", SystemAccountRoles.OfficeAdminExpense),
         new("50250", "6050", "Training, Seminars and Meetings", "EXPENSE", "DEBIT", null),
         new("50260", "6060", "Repairs and Maintenance", "EXPENSE", "DEBIT", null),
+        new("50270", "6070", "Provision for Probable Losses / Bad Debt Expense", "EXPENSE", "DEBIT", SystemAccountRoles.BadDebtExpense),
         new("50290", "6090", "Other Operating Expenses", "EXPENSE", "DEBIT", null)
     ];
 

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using DiCoPro.BuildingBlocks;
+using DiCoPro.Modules.AccountingGl.Contracts;
 using DiCoPro.Modules.AuditPrivacy.Contracts;
 using DiCoPro.Modules.Lending.Contracts;
 using DiCoPro.Modules.Lending.Domain;
@@ -16,6 +17,7 @@ public sealed class LoanServicingService(
     IActorContext actorContext,
     IPlatformTenancyService tenancyService,
     LendingService lendingService,
+    IAccountingGlService accountingGl,
     IAuditPrivacyService auditService) : ILendingServicingService
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
@@ -36,7 +38,7 @@ public sealed class LoanServicingService(
                    (i.penalty_assessed - i.penalty_paid) AS unpaid_pen
             FROM lending.loan_installments i
             INNER JOIN lending.loans l ON l.id = i.loan_id
-            WHERE l.status IN ('ACTIVE', 'PAST_DUE', 'RESTRUCTURED')
+            WHERE l.status IN ('ACTIVE', 'PAST_DUE', 'RESTRUCTURED', 'UNDER_COLLECTION')
               AND i.is_superseded = FALSE
               AND i.due_date < @asof
               AND ((i.principal_due - i.principal_paid) + (i.interest_due - i.interest_paid) + (i.penalty_assessed - i.penalty_paid)) > 0
@@ -76,76 +78,117 @@ public sealed class LoanServicingService(
         await unitOfWork.BeginTransactionAsync(cancellationToken);
         try
         {
-            // Load overdue installments along with frozen contract snapshot & maturity date
-            var candidates = new List<(Guid LoanId, Guid InstallmentId, int Dpd, decimal UnpaidBase, DateOnly? Maturity, string SnapshotJson)>();
+            var billingPeriod = asOfDate.ToString("yyyyMM");
+
+            // Load overdue installments along with frozen contract snapshot, maturity date & total loan remaining balance
+            var candidates = new List<(Guid LoanId, Guid InstallmentId, int InstallmentNo, int Dpd, decimal UnpaidBase, DateOnly? Maturity, string SnapshotJson)>();
             await using (var selCmd = unitOfWork.Connection.CreateCommand())
             {
                 selCmd.Transaction = unitOfWork.CurrentTransaction;
                 selCmd.CommandText = """
-                    SELECT l.id, i.id, (@asof - i.due_date) AS dpd,
+                    SELECT l.id, i.id, i.installment_no, (@asof - i.due_date) AS dpd,
                            ((i.principal_due - i.principal_paid) + (i.interest_due - i.interest_paid)) AS unpaid_base,
                            l.maturity_date,
                            l.contract_policy_snapshot_jsonb::text
                     FROM lending.loan_installments i
                     INNER JOIN lending.loans l ON l.id = i.loan_id
-                    WHERE l.status IN ('ACTIVE', 'PAST_DUE', 'RESTRUCTURED')
+                    WHERE l.status IN ('ACTIVE', 'PAST_DUE', 'RESTRUCTURED', 'UNDER_COLLECTION')
                       AND i.is_superseded = FALSE
                       AND i.due_date < @asof
                       AND ((i.principal_due - i.principal_paid) + (i.interest_due - i.interest_paid)) > 0
                       AND NOT EXISTS (
                           SELECT 1 FROM lending.loan_penalty_reviews pr
-                          WHERE pr.installment_id = i.id AND pr.status = 'SUGGESTED'
+                          WHERE pr.installment_id = i.id
+                            AND pr.status IN ('SUGGESTED', 'APPROVED', 'WAIVED')
+                            AND (pr.billing_period_yyyymm = @bper OR (pr.billing_period_yyyymm IS NULL AND pr.status = 'SUGGESTED'))
                       )
-                    ORDER BY i.due_date ASC;
+                    ORDER BY l.id ASC, i.due_date ASC, i.installment_no ASC;
                     """;
                 selCmd.Parameters.AddWithValue("asof", asOfDate);
+                selCmd.Parameters.AddWithValue("bper", billingPeriod);
                 await using var reader = await selCmd.ExecuteReaderAsync(cancellationToken);
                 while (await reader.ReadAsync(cancellationToken))
                 {
                     candidates.Add((
-                        reader.GetGuid(0), reader.GetGuid(1), reader.GetInt32(2),
-                        reader.GetDecimal(3),
-                        reader.IsDBNull(4) ? null : reader.GetFieldValue<DateOnly>(4),
-                        reader.GetString(5)));
+                        reader.GetGuid(0), reader.GetGuid(1), reader.GetInt32(2), reader.GetInt32(3),
+                        reader.GetDecimal(4),
+                        reader.IsDBNull(5) ? null : reader.GetFieldValue<DateOnly>(5),
+                        reader.GetString(6)));
                 }
             }
 
             var created = new List<PenaltyReviewDto>();
             var now = clock.UtcNow;
 
-            foreach (var c in candidates)
+            foreach (var loanGroup in candidates.GroupBy(c => c.LoanId))
             {
-                var policy = JsonSerializer.Deserialize<LoanProductPolicyPayload>(c.SnapshotJson, JsonOptions)!;
-                var rate = c.Maturity.HasValue && asOfDate > c.Maturity.Value
-                    ? policy.MaturityDefaultPenaltyRate
-                    : policy.MonthlyPenaltyRate;
-                var suggested = Money.Php(c.UnpaidBase).MultiplyByRate(rate).Amount;
-                if (suggested <= 0m) continue;
+                var first = loanGroup.First();
+                var policy = JsonSerializer.Deserialize<LoanProductPolicyPayload>(first.SnapshotJson, JsonOptions)!;
+                var isPostMaturity = first.Maturity.HasValue && asOfDate > first.Maturity.Value;
 
-                var id = Guid.NewGuid();
-                await using var insCmd = unitOfWork.Connection.CreateCommand();
-                insCmd.Transaction = unitOfWork.CurrentTransaction;
-                insCmd.CommandText = """
-                    INSERT INTO lending.loan_penalty_reviews
-                        (id, loan_id, installment_id, as_of_date, days_past_due, suggested_amount,
-                         approved_amount, status, reason, prepared_by_user_id, approved_by_user_id, created_at_utc, decided_at_utc)
-                    VALUES
-                        (@id, @lid, @iid, @asof, @dpd, @sug,
-                         NULL, 'SUGGESTED', NULL, @prep, NULL, @now, NULL);
-                    """;
-                insCmd.Parameters.AddWithValue("id", id);
-                insCmd.Parameters.AddWithValue("lid", c.LoanId);
-                insCmd.Parameters.AddWithValue("iid", c.InstallmentId);
-                insCmd.Parameters.AddWithValue("asof", asOfDate);
-                insCmd.Parameters.AddWithValue("dpd", c.Dpd);
-                insCmd.Parameters.AddWithValue("sug", suggested);
-                insCmd.Parameters.AddWithValue("prep", actor.UserId);
-                insCmd.Parameters.AddWithValue("now", now);
-                await insCmd.ExecuteNonQueryAsync(cancellationToken);
+                if (isPostMaturity &&
+                    string.Equals(policy.MaturityPenaltyFrequency, MaturityPenaltyFrequencies.OneTime, StringComparison.OrdinalIgnoreCase))
+                {
+                    await using var oneTimeChk = unitOfWork.Connection.CreateCommand();
+                    oneTimeChk.Transaction = unitOfWork.CurrentTransaction;
+                    oneTimeChk.CommandText = """
+                        SELECT EXISTS (
+                            SELECT 1 FROM lending.loan_penalty_reviews
+                            WHERE loan_id = @lid
+                              AND penalty_basis LIKE 'MATURITY%'
+                              AND status IN ('SUGGESTED', 'APPROVED', 'WAIVED')
+                        );
+                        """;
+                    oneTimeChk.Parameters.AddWithValue("lid", first.LoanId);
+                    if ((bool)(await oneTimeChk.ExecuteScalarAsync(cancellationToken) ?? false))
+                    {
+                        continue;
+                    }
+                }
 
-                created.Add(new PenaltyReviewDto(
-                    id, c.LoanId, c.InstallmentId, asOfDate, c.Dpd, suggested, null,
-                    "SUGGESTED", null, actor.UserId, null, now, null));
+                if (isPostMaturity &&
+                    string.Equals(policy.MaturityPenaltyBase, MaturityPenaltyBases.TotalRemainingBalance, StringComparison.OrdinalIgnoreCase))
+                {
+                    var qualifying = loanGroup.Where(c => c.Dpd > policy.GracePeriodDays).ToList();
+                    if (qualifying.Count == 0) continue;
+
+                    var target = qualifying[^1];
+                    decimal totalRemainingLoanBalance;
+                    await using (var totCmd = unitOfWork.Connection.CreateCommand())
+                    {
+                        totCmd.Transaction = unitOfWork.CurrentTransaction;
+                        totCmd.CommandText = """
+                            SELECT COALESCE(SUM((principal_due - principal_paid) + (interest_due - interest_paid)), 0)
+                            FROM lending.loan_installments
+                            WHERE loan_id = @lid AND is_superseded = FALSE;
+                            """;
+                        totCmd.Parameters.AddWithValue("lid", first.LoanId);
+                        totalRemainingLoanBalance = Convert.ToDecimal(await totCmd.ExecuteScalarAsync(cancellationToken));
+                    }
+
+                    var suggested = Money.Php(totalRemainingLoanBalance).MultiplyByRate(policy.MaturityDefaultPenaltyRate).Amount;
+                    if (suggested <= 0m) continue;
+
+                    created.Add(await InsertPenaltySuggestionInActiveTxAsync(
+                        first.LoanId, target.InstallmentId, asOfDate, billingPeriod,
+                        $"MATURITY_TOTAL_BALANCE_{policy.MaturityPenaltyFrequency}", target.Dpd, suggested, actor.UserId, now, cancellationToken));
+                    continue;
+                }
+
+                foreach (var c in loanGroup)
+                {
+                    if (c.Dpd <= policy.GracePeriodDays) continue;
+
+                    var rate = isPostMaturity ? policy.MaturityDefaultPenaltyRate : policy.MonthlyPenaltyRate;
+                    var basis = isPostMaturity
+                        ? $"MATURITY_INSTALLMENT_{policy.MaturityPenaltyFrequency}"
+                        : "MONTHLY_INSTALLMENT";
+                    var suggested = Money.Php(c.UnpaidBase).MultiplyByRate(rate).Amount;
+                    if (suggested <= 0m) continue;
+
+                    created.Add(await InsertPenaltySuggestionInActiveTxAsync(
+                        c.LoanId, c.InstallmentId, asOfDate, billingPeriod, basis, c.Dpd, suggested, actor.UserId, now, cancellationToken));
+                }
             }
 
             if (created.Count > 0)
@@ -155,7 +198,7 @@ public sealed class LoanServicingService(
                     "GeneratePenaltySuggestions",
                     "PenaltyReviewBatch",
                     asOfDate.ToString("yyyy-MM-dd"),
-                    $"Generated {created.Count} suggested penalty review items as of {asOfDate:yyyy-MM-dd} (zero silent auto-posting)."), cancellationToken);
+                    $"Generated {created.Count} suggested penalty review items as of {asOfDate:yyyy-MM-dd} (period {billingPeriod}; zero silent auto-posting)."), cancellationToken);
             }
 
             await unitOfWork.CommitAsync(cancellationToken);
@@ -166,6 +209,46 @@ public sealed class LoanServicingService(
             await unitOfWork.RollbackAsync(cancellationToken);
             throw;
         }
+    }
+
+    private async Task<PenaltyReviewDto> InsertPenaltySuggestionInActiveTxAsync(
+        Guid loanId,
+        Guid installmentId,
+        DateOnly asOfDate,
+        string billingPeriod,
+        string penaltyBasis,
+        int dpd,
+        decimal suggested,
+        Guid preparedByUserId,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        var id = Guid.NewGuid();
+        await using var insCmd = unitOfWork.Connection.CreateCommand();
+        insCmd.Transaction = unitOfWork.CurrentTransaction;
+        insCmd.CommandText = """
+            INSERT INTO lending.loan_penalty_reviews
+                (id, loan_id, installment_id, as_of_date, billing_period_yyyymm, penalty_basis, days_past_due, suggested_amount,
+                 approved_amount, status, reason, prepared_by_user_id, approved_by_user_id, created_at_utc, decided_at_utc)
+            VALUES
+                (@id, @lid, @iid, @asof, @bper, @pbasis, @dpd, @sug,
+                 NULL, 'SUGGESTED', NULL, @prep, NULL, @now, NULL);
+            """;
+        insCmd.Parameters.AddWithValue("id", id);
+        insCmd.Parameters.AddWithValue("lid", loanId);
+        insCmd.Parameters.AddWithValue("iid", installmentId);
+        insCmd.Parameters.AddWithValue("asof", asOfDate);
+        insCmd.Parameters.AddWithValue("bper", billingPeriod);
+        insCmd.Parameters.AddWithValue("pbasis", penaltyBasis);
+        insCmd.Parameters.AddWithValue("dpd", dpd);
+        insCmd.Parameters.AddWithValue("sug", suggested);
+        insCmd.Parameters.AddWithValue("prep", preparedByUserId);
+        insCmd.Parameters.AddWithValue("now", now);
+        await insCmd.ExecuteNonQueryAsync(cancellationToken);
+
+        return new PenaltyReviewDto(
+            id, loanId, installmentId, asOfDate, dpd, suggested, null,
+            "SUGGESTED", null, preparedByUserId, null, now, null);
     }
 
     public async Task<IReadOnlyList<PenaltyReviewDto>> ListPenaltyReviewsAsync(string? status, CancellationToken cancellationToken)
@@ -355,7 +438,7 @@ public sealed class LoanServicingService(
         try
         {
             var (loan, snapshotJson, preparedBy) = await lendingService.LockLoanForUpdateAsync(command.LoanId, cancellationToken);
-            if (loan.Status is not (LoanStatuses.Active or LoanStatuses.PastDue or LoanStatuses.Restructured))
+            if (loan.Status is not (LoanStatuses.Active or LoanStatuses.PastDue or LoanStatuses.Restructured or LoanStatuses.UnderCollection))
             {
                 throw new DomainRuleException("LOAN_NOT_RESTRUCTURABLE", $"Loan '{loan.LoanNo}' in status '{loan.Status}' cannot be restructured.");
             }
@@ -380,7 +463,16 @@ public sealed class LoanServicingService(
                 throw new ForbiddenOperationException("Maker-checker violation: loan restructure must be approved by a distinct Branch Head / System Admin.");
             }
 
-            // Prevent silent wipeout of unpaid approved penalties or overdue accrued interest before superseding installments
+            // Q2 Board-configurable restructure arrears handling (CASH_FIRST_ONLY | DUAL_WAIVER | CAPITALIZE)
+            var arrearsMode = string.IsNullOrWhiteSpace(command.ArrearsMode)
+                ? RestructureArrearsModes.CashFirstOnly
+                : command.ArrearsMode.Trim().ToUpperInvariant();
+            if (arrearsMode is not (RestructureArrearsModes.CashFirstOnly or RestructureArrearsModes.DualWaiver or RestructureArrearsModes.Capitalize))
+            {
+                throw new DomainRuleException("INVALID_ARREARS_MODE", $"Unsupported restructure arrears mode '{arrearsMode}'.");
+            }
+
+            decimal unpaidPenalties, overdueInterest;
             await using (var arrearsCmd = unitOfWork.Connection.CreateCommand())
             {
                 arrearsCmd.Transaction = unitOfWork.CurrentTransaction;
@@ -394,13 +486,68 @@ public sealed class LoanServicingService(
                 arrearsCmd.Parameters.AddWithValue("rdate", command.RestructureDate);
                 await using var ar = await arrearsCmd.ExecuteReaderAsync(cancellationToken);
                 await ar.ReadAsync(cancellationToken);
-                var unpaidPenalties = ar.GetDecimal(0);
-                var overdueInterest = ar.GetDecimal(1);
-                if (unpaidPenalties > 0m || overdueInterest > 0m)
+                unpaidPenalties = ar.GetDecimal(0);
+                overdueInterest = ar.GetDecimal(1);
+            }
+
+            var allowedModes = frozenPolicy.AllowedRestructureArrearsModes is { Count: > 0 }
+                ? frozenPolicy.AllowedRestructureArrearsModes
+                : [RestructureArrearsModes.DualWaiver, RestructureArrearsModes.Capitalize];
+
+            decimal waivedInterest = 0m, waivedPenalty = 0m, capitalizedInterest = 0m, capitalizedPenalty = 0m;
+            var newPrincipalBalance = loan.RemainingPrincipal;
+            Guid? capitalizationJvId = null;
+
+            if (unpaidPenalties > 0m || overdueInterest > 0m)
+            {
+                if (arrearsMode == RestructureArrearsModes.CashFirstOnly)
                 {
                     throw new DomainRuleException(
                         "UNSETTLED_ARREARS_BEFORE_RESTRUCTURE",
-                        $"Cannot restructure '{loan.LoanNo}' while unpaid approved penalties ({unpaidPenalties:N2}) or overdue accrued interest ({overdueInterest:N2}) remain unsettled. Collect or record a dual-approved waiver first.");
+                        $"Cannot restructure '{loan.LoanNo}' while unpaid approved penalties ({unpaidPenalties:N2}) or overdue accrued interest ({overdueInterest:N2}) remain unsettled. Collect cash first or select Board-approved DUAL_WAIVER / CAPITALIZE mode.");
+                }
+
+                if (!allowedModes.Contains(arrearsMode, StringComparer.OrdinalIgnoreCase))
+                {
+                    throw new DomainRuleException(
+                        "RESTRUCTURE_ARREARS_MODE_DISALLOWED",
+                        $"Policy for '{loan.ProductCode}' does not permit restructure arrears mode '{arrearsMode}'. Allowed: {string.Join(", ", allowedModes)}.");
+                }
+
+                if (arrearsMode == RestructureArrearsModes.DualWaiver)
+                {
+                    waivedInterest = overdueInterest;
+                    waivedPenalty = unpaidPenalties;
+                }
+                else if (arrearsMode == RestructureArrearsModes.Capitalize)
+                {
+                    capitalizedInterest = overdueInterest;
+                    capitalizedPenalty = unpaidPenalties;
+                    var capitalizedTotal = capitalizedInterest + capitalizedPenalty;
+                    newPrincipalBalance = loan.RemainingPrincipal + capitalizedTotal;
+
+                    var capLines = new List<JournalLineInput>
+                    {
+                        new(null, SystemAccountRoles.LoansReceivable, capitalizedTotal, 0m, MemberId: loan.MemberId, LoanId: loan.Id, Memo: $"Capitalize arrears on restructure {loan.LoanNo}")
+                    };
+                    if (capitalizedInterest > 0m)
+                    {
+                        capLines.Add(new(null, SystemAccountRoles.InterestIncomeLoans, 0m, capitalizedInterest, MemberId: loan.MemberId, LoanId: loan.Id, Memo: $"Capitalized overdue interest {loan.LoanNo}"));
+                    }
+                    if (capitalizedPenalty > 0m)
+                    {
+                        capLines.Add(new(null, SystemAccountRoles.PenaltyIncome, 0m, capitalizedPenalty, MemberId: loan.MemberId, LoanId: loan.Id, Memo: $"Capitalized approved penalties {loan.LoanNo}"));
+                    }
+
+                    var capJv = await accountingGl.PostOperationalEntryInActiveTxAsync(new PostJournalCommand(
+                        command.RestructureDate,
+                        $"Loan restructure arrears capitalization {loan.LoanNo} (BR {command.BoardResolutionRef.Trim()}): Int {capitalizedInterest:N2}, Pen {capitalizedPenalty:N2}",
+                        "Lending",
+                        "LoanRestructureCapitalization",
+                        $"REST-CAP-{loan.Id}-{loan.RestructureCount + 1}",
+                        capLines,
+                        ForcePosted: true), cancellationToken);
+                    capitalizationJvId = capJv.Id;
                 }
             }
 
@@ -460,7 +607,7 @@ public sealed class LoanServicingService(
                 await cancelPenCmd.ExecuteNonQueryAsync(cancellationToken);
             }
 
-            // Generate new schedule on the full remaining principal balance
+            // Generate new schedule on the new restructured principal balance
             var newTerm = command.NewTermMonths ?? frozenPolicy.RestructureTermMonths;
             var newRate = command.NewMonthlyInterestRate ?? frozenPolicy.RestructureMonthlyInterestRate;
             var newMethod = string.IsNullOrWhiteSpace(command.InterestMethod)
@@ -468,11 +615,11 @@ public sealed class LoanServicingService(
                 : command.InterestMethod.Trim().ToUpperInvariant();
 
             var newSchedule = LoanCalculationEngine.GenerateSchedule(
-                loan.RemainingPrincipal, newRate, newTerm, newMethod, command.RestructureDate);
+                newPrincipalBalance, newRate, newTerm, newMethod, command.RestructureDate);
 
             var newVersionId = await lendingService.InsertScheduleVersionAsync(
                 loan.Id, currentVersionNo + 1, "RESTRUCTURE", newMethod, newRate, newTerm,
-                loan.RemainingPrincipal, newSchedule, cancellationToken);
+                newPrincipalBalance, newSchedule, cancellationToken);
 
             var nextRestructureNo = loan.RestructureCount + 1;
             var restructureId = Guid.NewGuid();
@@ -485,10 +632,12 @@ public sealed class LoanServicingService(
                     INSERT INTO lending.loan_restructures
                         (id, loan_id, restructure_no, restructure_date, balance_before, new_principal_balance,
                          new_term_months, new_monthly_interest_rate, interest_method, board_resolution_ref, reason,
+                         arrears_mode, waived_interest, waived_penalty, capitalized_interest, capitalized_penalty, journal_entry_id,
                          supersedes_schedule_version_id, new_schedule_version_id, prepared_by_user_id, approved_by_user_id, created_at_utc)
                     VALUES
                         (@id, @lid, @rno, @rdate, @bbef, @bnew,
                          @term, @rate, @imeth, @bref, @reason,
+                         @amode, @wint, @wpen, @cint, @cpen, @jeid,
                          @supv, @newv, @prep, @appr, @now);
                     """;
                 insRest.Parameters.AddWithValue("id", restructureId);
@@ -496,12 +645,18 @@ public sealed class LoanServicingService(
                 insRest.Parameters.AddWithValue("rno", nextRestructureNo);
                 insRest.Parameters.AddWithValue("rdate", command.RestructureDate);
                 insRest.Parameters.AddWithValue("bbef", loan.RemainingPrincipal);
-                insRest.Parameters.AddWithValue("bnew", loan.RemainingPrincipal);
+                insRest.Parameters.AddWithValue("bnew", newPrincipalBalance);
                 insRest.Parameters.AddWithValue("term", newTerm);
                 insRest.Parameters.AddWithValue("rate", newRate);
                 insRest.Parameters.AddWithValue("imeth", newMethod);
                 insRest.Parameters.AddWithValue("bref", command.BoardResolutionRef.Trim());
                 insRest.Parameters.AddWithValue("reason", command.Reason.Trim());
+                insRest.Parameters.AddWithValue("amode", arrearsMode);
+                insRest.Parameters.AddWithValue("wint", waivedInterest);
+                insRest.Parameters.AddWithValue("wpen", waivedPenalty);
+                insRest.Parameters.AddWithValue("cint", capitalizedInterest);
+                insRest.Parameters.AddWithValue("cpen", capitalizedPenalty);
+                insRest.Parameters.AddWithValue("jeid", (object?)capitalizationJvId ?? DBNull.Value);
                 insRest.Parameters.AddWithValue("supv", currentVersionId);
                 insRest.Parameters.AddWithValue("newv", newVersionId);
                 insRest.Parameters.AddWithValue("prep", preparedBy);
@@ -516,6 +671,7 @@ public sealed class LoanServicingService(
                 updLoan.CommandText = """
                     UPDATE lending.loans
                     SET status = 'RESTRUCTURED',
+                        remaining_principal = @bnew,
                         restructure_count = @rcnt,
                         maturity_date = @mdate,
                         monthly_interest_rate = @rate,
@@ -523,6 +679,7 @@ public sealed class LoanServicingService(
                         updated_at_utc = @now
                     WHERE id = @lid;
                     """;
+                updLoan.Parameters.AddWithValue("bnew", newPrincipalBalance);
                 updLoan.Parameters.AddWithValue("rcnt", nextRestructureNo);
                 updLoan.Parameters.AddWithValue("mdate", newSchedule[^1].DueDate);
                 updLoan.Parameters.AddWithValue("rate", newRate);
@@ -537,15 +694,16 @@ public sealed class LoanServicingService(
                 "RestructureLoan",
                 "LoanRestructure",
                 restructureId.ToString(),
-                $"Restructured {loan.LoanNo} (#{nextRestructureNo}): Remaining Principal {loan.RemainingPrincipal:N2} over {newTerm}m @ {newRate:P2}/mo ({newMethod}). Superseded schedule v{currentVersionNo}.",
+                $"Restructured {loan.LoanNo} (#{nextRestructureNo}, {arrearsMode}): Balance {loan.RemainingPrincipal:N2} -> {newPrincipalBalance:N2} over {newTerm}m @ {newRate:P2}/mo ({newMethod}). Waived Int/Pen: {waivedInterest:N2}/{waivedPenalty:N2}; Capitalized Int/Pen: {capitalizedInterest:N2}/{capitalizedPenalty:N2}.",
                 ReferenceNo: loan.LoanNo,
                 BoardResolutionRef: command.BoardResolutionRef.Trim()), cancellationToken);
 
             await unitOfWork.CommitAsync(cancellationToken);
             return new LoanRestructureDto(
                 restructureId, loan.Id, nextRestructureNo, command.RestructureDate,
-                loan.RemainingPrincipal, loan.RemainingPrincipal, newTerm, newRate, newMethod,
-                command.BoardResolutionRef.Trim(), command.Reason.Trim(), currentVersionId, newVersionId, now);
+                loan.RemainingPrincipal, newPrincipalBalance, newTerm, newRate, newMethod,
+                command.BoardResolutionRef.Trim(), command.Reason.Trim(), currentVersionId, newVersionId, now,
+                arrearsMode, waivedInterest, waivedPenalty, capitalizedInterest, capitalizedPenalty, capitalizationJvId);
         }
         catch
         {
@@ -564,7 +722,8 @@ public sealed class LoanServicingService(
         cmd.CommandText = """
             SELECT id, loan_id, restructure_no, restructure_date, balance_before, new_principal_balance,
                    new_term_months, new_monthly_interest_rate, interest_method, board_resolution_ref, reason,
-                   supersedes_schedule_version_id, new_schedule_version_id, created_at_utc
+                   supersedes_schedule_version_id, new_schedule_version_id, created_at_utc,
+                   arrears_mode, waived_interest, waived_penalty, capitalized_interest, capitalized_penalty, journal_entry_id
             FROM lending.loan_restructures
             WHERE loan_id = @lid
             ORDER BY restructure_no DESC;
@@ -580,7 +739,10 @@ public sealed class LoanServicingService(
                 reader.GetFieldValue<DateOnly>(3), reader.GetDecimal(4), reader.GetDecimal(5),
                 reader.GetInt32(6), reader.GetDecimal(7), reader.GetString(8),
                 reader.GetString(9), reader.GetString(10), reader.GetGuid(11),
-                reader.GetGuid(12), reader.GetFieldValue<DateTimeOffset>(13)));
+                reader.GetGuid(12), reader.GetFieldValue<DateTimeOffset>(13),
+                reader.GetString(14), reader.GetDecimal(15), reader.GetDecimal(16),
+                reader.GetDecimal(17), reader.GetDecimal(18),
+                reader.IsDBNull(19) ? null : reader.GetGuid(19)));
         }
 
         return list;

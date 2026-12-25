@@ -1,8 +1,8 @@
 import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, ChevronLeft, ChevronRight, FileText, PlusCircle, RefreshCw, Search } from 'lucide-react';
+import { AlertTriangle, Calculator, ChevronLeft, ChevronRight, FileText, PlusCircle, RefreshCw, RotateCcw, Search, XCircle } from 'lucide-react';
 import { apiRequest, apiRequestPaged, createIdempotencyKey, formatPhp, getManilaBusinessDate } from '../../shared/apiClient';
-import { EmptyState, MemberAutocomplete, NoticeBanner, SlideOverDrawer, StatusBadge } from '../../shared/components';
+import { EmptyState, MemberAutocomplete, ModalDialog, NoticeBanner, SlideOverDrawer, StatusBadge } from '../../shared/components';
 import { formatInterestMethod, formatLoanProduct, formatPercent, hasRole, ROLES } from '../../shared/coopLabels';
 
 interface MemberSummary {
@@ -38,6 +38,37 @@ interface LoanDto {
   applicationDate: string;
   releaseDate: string | null;
   maturityDate: string | null;
+  pnRef?: string | null;
+  coMakers?: string[] | null;
+  collateralNotes?: string | null;
+}
+
+interface PolicyVersionItem {
+  id: string;
+  policyKey: string;
+  status: string;
+  payloadJson: string;
+}
+
+interface EarlyPayoffQuote {
+  loanId: string;
+  loanNo: string;
+  payoffDate: string;
+  earlyPayoffMode: string;
+  remainingPrincipal: number;
+  accruedInterestDue: number;
+  unearnedInterestRebated: number;
+  unpaidPenalties: number;
+  totalPayoffAmount: number;
+}
+
+interface LoanPaymentReversal {
+  id: string;
+  paymentId: string;
+  loanId: string;
+  businessDate: string;
+  reason: string;
+  status: string;
 }
 
 interface LoanInstallment {
@@ -62,6 +93,7 @@ interface LoanPayment {
   interestAllocated: number;
   principalAllocated: number;
   orRef: string | null;
+  isReversed?: boolean;
 }
 
 interface LoanRestructure {
@@ -108,6 +140,9 @@ export function LendingPage({ userRole }: { userRole: string }) {
   const [selectedBorrowerLabel, setSelectedBorrowerLabel] = useState('');
   const [productCode, setProductCode] = useState('REGULAR_LOAN');
   const [principalAmount, setPrincipalAmount] = useState('');
+  const [termOverride, setTermOverride] = useState('');
+  const [coMakersInput, setCoMakersInput] = useState('');
+  const [collateralNotes, setCollateralNotes] = useState('');
   const [purpose, setPurpose] = useState('');
   const [applicationDate, setApplicationDate] = useState(getManilaBusinessDate());
   const [applyIdemKey, setApplyIdemKey] = useState(() => createIdempotencyKey());
@@ -124,16 +159,34 @@ export function LendingPage({ userRole }: { userRole: string }) {
   const [paymentDate, setPaymentDate] = useState(getManilaBusinessDate());
   const [payIdemKey, setPayIdemKey] = useState(() => createIdempotencyKey());
 
-  // Release modal/inline ref
+  // Release refs (CV + PN)
   const [releaseCvRef, setReleaseCvRef] = useState('');
+  const [releasePnRef, setReleasePnRef] = useState('');
+
+  // Early payoff quote & settlement
+  const [payoffDate, setPayoffDate] = useState(getManilaBusinessDate());
+  const [payoffQuote, setPayoffQuote] = useState<EarlyPayoffQuote | null>(null);
+  const [payoffOrRef, setPayoffOrRef] = useState('');
+  const [payoffIdemKey, setPayoffIdemKey] = useState(() => createIdempotencyKey());
 
   // Restructure inputs
   const [restTerm, setRestTerm] = useState('3');
   const [restRatePct, setRestRatePct] = useState('2.0');
   const [restMethod, setRestMethod] = useState('FLAT_ADD_ON');
+  const [restArrearsMode, setRestArrearsMode] = useState('CASH_FIRST_ONLY');
   const [restBoardRes, setRestBoardRes] = useState('');
   const [restReason, setRestReason] = useState('');
   const [restIdemKey, setRestIdemKey] = useState(() => createIdempotencyKey());
+
+  // Reject / Write-off / Payment reversal modals
+  const [rejectLoanId, setRejectLoanId] = useState<string | null>(null);
+  const [rejectLoanReason, setRejectLoanReason] = useState('');
+  const [writeOffOpen, setWriteOffOpen] = useState(false);
+  const [writeOffBrRef, setWriteOffBrRef] = useState('');
+  const [writeOffReason, setWriteOffReason] = useState('');
+  const [writeOffIdemKey, setWriteOffIdemKey] = useState(() => createIdempotencyKey());
+  const [revPayTarget, setRevPayTarget] = useState<LoanPayment | null>(null);
+  const [revPayReason, setRevPayReason] = useState('');
 
   const [notice, setNotice] = useState<{ tone: 'info' | 'success' | 'error'; text: string } | null>(null);
 
@@ -145,6 +198,35 @@ export function LendingPage({ userRole }: { userRole: string }) {
   const treasuryQuery = useQuery({
     queryKey: ['lending-treasury'],
     queryFn: () => apiRequest<CashBankAccount[]>('/api/v1/treasury/accounts'),
+  });
+
+  const loanPoliciesQuery = useQuery({
+    queryKey: ['lending-active-products'],
+    queryFn: () => apiRequest<PolicyVersionItem[]>('/api/v1/policies?domain=LOAN_PRODUCT'),
+  });
+
+  const activeLoanProducts = useMemo(() => {
+    const active = (loanPoliciesQuery.data ?? []).filter((p) => p.status === 'ACTIVE');
+    const seen = new Map<string, string>();
+    for (const p of active) {
+      if (seen.has(p.policyKey)) continue;
+      try {
+        const parsed = JSON.parse(p.payloadJson) as { productName?: string };
+        seen.set(p.policyKey, parsed.productName || formatLoanProduct(p.policyKey));
+      } catch {
+        seen.set(p.policyKey, formatLoanProduct(p.policyKey));
+      }
+    }
+    if (seen.size === 0) {
+      seen.set('REGULAR_LOAN', 'Regular Loan (Flat Add-On)');
+      seen.set('DIMINISHING_LOAN', 'Diminishing Balance Loan');
+    }
+    return Array.from(seen.entries()).map(([code, name]) => ({ code, name }));
+  }, [loanPoliciesQuery.data]);
+
+  const paymentReversalsQuery = useQuery({
+    queryKey: ['loan-payment-reversals'],
+    queryFn: () => apiRequest<LoanPaymentReversal[]>('/api/v1/loans/reversals?status=PENDING_APPROVAL'),
   });
 
   const loansQuery = useQuery({
@@ -214,20 +296,27 @@ export function LendingPage({ userRole }: { userRole: string }) {
           memberId,
           productCode,
           principalAmount: prin,
-          termMonths: null,
+          termMonths: termOverride ? Number(termOverride) : null,
           purpose: purpose.trim() || 'Member agricultural/livelihood loan',
           applicationDate,
+          coMakers: coMakersInput.trim()
+            ? coMakersInput.split(',').map((s) => s.trim()).filter(Boolean)
+            : null,
+          collateralNotes: collateralNotes.trim() || null,
         }),
       });
     },
     onSuccess: (created) => {
       setApplyIdemKey(createIdempotencyKey());
       setPrincipalAmount('');
+      setTermOverride('');
+      setCoMakersInput('');
+      setCollateralNotes('');
       setPurpose('');
       setShowApply(false);
       setSelectedLoanId(created.id);
       qc.invalidateQueries({ queryKey: ['loans-list'] });
-      qc.invalidateQueries({ queryKey: ['dash-loans'] });
+      qc.invalidateQueries({ queryKey: ['dashboard-summary'] });
       setNotice({
         tone: 'success',
         text: `Application ${created.loanNo} created (Net Proceeds: ${formatPhp(created.netProceedsAmount)}). Ready for Branch Head approval.`,
@@ -260,19 +349,152 @@ export function LendingPage({ userRole }: { userRole: string }) {
           cashBankAccountId: effectiveCashId,
           releaseDate: getManilaBusinessDate(),
           cvRef: releaseCvRef.trim() || null,
+          pnRef: releasePnRef.trim() || null,
         }),
       });
     },
     onSuccess: (l) => {
       setReleaseCvRef('');
+      setReleasePnRef('');
       qc.invalidateQueries({ queryKey: ['loans-list'] });
       qc.invalidateQueries({ queryKey: ['loan-schedule', l.id] });
       qc.invalidateQueries({ queryKey: ['lending-treasury'] });
-      qc.invalidateQueries({ queryKey: ['dash-loans'] });
+      qc.invalidateQueries({ queryKey: ['dashboard-summary'] });
       setNotice({
         tone: 'success',
         text: `Released ${l.loanNo}: Disbursed ${formatPhp(l.netProceedsAmount)} net proceeds, credited retentions, and generated schedule.`,
       });
+    },
+    onError: (e: Error) => setNotice({ tone: 'error', text: e.message }),
+  });
+
+  const rejectLoanMutation = useMutation({
+    mutationFn: () => {
+      if (!rejectLoanId) return Promise.reject(new Error('No loan selected.'));
+      return apiRequest<LoanDto>(`/api/v1/loans/${rejectLoanId}/reject`, {
+        method: 'POST',
+        body: JSON.stringify({ reason: rejectLoanReason.trim() || 'Rejected by loan officer/Branch Head' }),
+      });
+    },
+    onSuccess: (l) => {
+      setRejectLoanId(null);
+      setRejectLoanReason('');
+      qc.invalidateQueries({ queryKey: ['loans-list'] });
+      qc.invalidateQueries({ queryKey: ['dashboard-summary'] });
+      setNotice({ tone: 'info', text: `Loan ${l.loanNo} rejected/cancelled.` });
+    },
+    onError: (e: Error) => setNotice({ tone: 'error', text: e.message }),
+  });
+
+  const underCollectionMutation = useMutation({
+    mutationFn: (id: string) =>
+      apiRequest<LoanDto>(`/api/v1/loans/${id}/under-collection`, {
+        method: 'POST',
+        body: JSON.stringify({ notes: 'Escalated to active collection follow-up' }),
+      }),
+    onSuccess: (l) => {
+      qc.invalidateQueries({ queryKey: ['loans-list'] });
+      setNotice({ tone: 'info', text: `Loan ${l.loanNo} moved to Under Collection.` });
+    },
+    onError: (e: Error) => setNotice({ tone: 'error', text: e.message }),
+  });
+
+  const writeOffMutation = useMutation({
+    mutationFn: () => {
+      if (!selectedLoanId) return Promise.reject(new Error('No loan selected.'));
+      return apiRequest<LoanDto>(`/api/v1/loans/${selectedLoanId}/write-off`, {
+        method: 'POST',
+        idempotencyKey: writeOffIdemKey,
+        body: JSON.stringify({
+          businessDate: getManilaBusinessDate(),
+          boardResolutionRef: writeOffBrRef.trim(),
+          reason: writeOffReason.trim(),
+        }),
+      });
+    },
+    onSuccess: (l) => {
+      setWriteOffOpen(false);
+      setWriteOffBrRef('');
+      setWriteOffReason('');
+      setWriteOffIdemKey(createIdempotencyKey());
+      qc.invalidateQueries({ queryKey: ['loans-list'] });
+      qc.invalidateQueries({ queryKey: ['loan-schedule', selectedLoanId] });
+      qc.invalidateQueries({ queryKey: ['loans-past-due'] });
+      qc.invalidateQueries({ queryKey: ['dashboard-summary'] });
+      setNotice({ tone: 'success', text: `Loan ${l.loanNo} written off with balanced Bad Debt GL entry.` });
+    },
+    onError: (e: Error) => setNotice({ tone: 'error', text: e.message }),
+  });
+
+  const fetchPayoffQuoteMutation = useMutation({
+    mutationFn: () => {
+      if (!selectedLoanId) return Promise.reject(new Error('No loan selected.'));
+      return apiRequest<EarlyPayoffQuote>(`/api/v1/loans/${selectedLoanId}/early-payoff-quote?payoffDate=${payoffDate}`);
+    },
+    onSuccess: (q) => setPayoffQuote(q),
+    onError: (e: Error) => setNotice({ tone: 'error', text: e.message }),
+  });
+
+  const settlePayoffMutation = useMutation({
+    mutationFn: () => {
+      if (!selectedLoanId || !effectiveCashId) return Promise.reject(new Error('Select loan and receiving account.'));
+      return apiRequest<LoanPayment>(`/api/v1/loans/${selectedLoanId}/early-payoff`, {
+        method: 'POST',
+        idempotencyKey: payoffIdemKey,
+        body: JSON.stringify({
+          cashBankAccountId: effectiveCashId,
+          payoffDate,
+          orRef: payoffOrRef.trim() || null,
+        }),
+      });
+    },
+    onSuccess: (pay) => {
+      setPayoffQuote(null);
+      setPayoffOrRef('');
+      setPayoffIdemKey(createIdempotencyKey());
+      qc.invalidateQueries({ queryKey: ['loans-list'] });
+      qc.invalidateQueries({ queryKey: ['loan-schedule', selectedLoanId] });
+      qc.invalidateQueries({ queryKey: ['loan-payments', selectedLoanId] });
+      qc.invalidateQueries({ queryKey: ['loans-past-due'] });
+      qc.invalidateQueries({ queryKey: ['lending-treasury'] });
+      qc.invalidateQueries({ queryKey: ['dashboard-summary'] });
+      setNotice({ tone: 'success', text: `Early full payoff settled (${pay.referenceNo}, ${formatPhp(pay.amountReceived)}). Loan is now PAID OFF.` });
+    },
+    onError: (e: Error) => setNotice({ tone: 'error', text: e.message }),
+  });
+
+  const reqPayRevMutation = useMutation({
+    mutationFn: () => {
+      if (!selectedLoanId || !revPayTarget) return Promise.reject(new Error('No payment selected.'));
+      return apiRequest(`/api/v1/loans/${selectedLoanId}/payments/${revPayTarget.id}/reverse-request`, {
+        method: 'POST',
+        idempotencyKey: `loan-pay-rev-req-${revPayTarget.id}`,
+        body: JSON.stringify({ businessDate: getManilaBusinessDate(), reason: revPayReason.trim() }),
+      });
+    },
+    onSuccess: () => {
+      setRevPayTarget(null);
+      setRevPayReason('');
+      qc.invalidateQueries({ queryKey: ['loan-payment-reversals'] });
+      setNotice({ tone: 'info', text: 'Loan payment reversal requested. Requires 2nd sign-off (Bookkeeper / Branch Head) to execute.' });
+    },
+    onError: (e: Error) => setNotice({ tone: 'error', text: e.message }),
+  });
+
+  const approvePayRevMutation = useMutation({
+    mutationFn: ({ loanId, paymentId }: { loanId: string; paymentId: string }) =>
+      apiRequest(`/api/v1/loans/${loanId}/payments/${paymentId}/approve`, {
+        method: 'POST',
+        idempotencyKey: `loan-pay-rev-app-${paymentId}`,
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['loan-payment-reversals'] });
+      qc.invalidateQueries({ queryKey: ['loans-list'] });
+      qc.invalidateQueries({ queryKey: ['loan-schedule'] });
+      qc.invalidateQueries({ queryKey: ['loan-payments'] });
+      qc.invalidateQueries({ queryKey: ['lending-treasury'] });
+      qc.invalidateQueries({ queryKey: ['dashboard-summary'] });
+      setNotice({ tone: 'success', text: 'Loan payment reversal approved: installments restored, GL/Treasury reversed, BIR OR permanently VOIDED.' });
     },
     onError: (e: Error) => setNotice({ tone: 'error', text: e.message }),
   });
@@ -323,6 +545,7 @@ export function LendingPage({ userRole }: { userRole: string }) {
           newTermMonths: Number(restTerm) || 3,
           newMonthlyInterestRate: (Number(restRatePct) || 2) / 100,
           interestMethod: restMethod,
+          arrearsMode: restArrearsMode,
           boardResolutionRef: restBoardRes.trim(),
           reason: restReason.trim() || 'Board-approved member repayment restructure',
         }),
@@ -425,8 +648,9 @@ export function LendingPage({ userRole }: { userRole: string }) {
                   setApplyIdemKey(createIdempotencyKey());
                 }}
               >
-                <option value="REGULAR_LOAN">Regular Loan (Flat Add-On)</option>
-                <option value="DIMINISHING_LOAN">Diminishing Balance Loan</option>
+                {activeLoanProducts.map((p) => (
+                  <option key={p.code} value={p.code}>{p.name}</option>
+                ))}
               </select>
             </div>
             <div>
@@ -446,12 +670,24 @@ export function LendingPage({ userRole }: { userRole: string }) {
               />
             </div>
             <div>
+              <label htmlFor="ln-term" className="block text-xs font-semibold">Term Override (Mos, opt.)</label>
+              <input id="ln-term" type="number" min="1" max="120" placeholder="Policy default" className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5 font-mono text-sm" value={termOverride} onChange={(e) => setTermOverride(e.target.value)} />
+            </div>
+            <div>
               <label htmlFor="ln-date" className="block text-xs font-semibold">Application Date</label>
               <input id="ln-date" type="date" className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5 text-sm" value={applicationDate} onChange={(e) => setApplicationDate(e.target.value)} />
             </div>
-            <div>
+            <div className="sm:col-span-2">
               <label htmlFor="ln-purpose" className="block text-xs font-semibold">Loan Purpose *</label>
               <input id="ln-purpose" placeholder="e.g. Copra harvest working capital" className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5 text-sm" value={purpose} onChange={(e) => setPurpose(e.target.value)} />
+            </div>
+            <div>
+              <label htmlFor="ln-comakers" className="block text-xs font-semibold">Co-Makers (comma-separated)</label>
+              <input id="ln-comakers" placeholder="e.g. Pedro Cruz, Ana Reyes" className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5 text-sm" value={coMakersInput} onChange={(e) => setCoMakersInput(e.target.value)} />
+            </div>
+            <div className="sm:col-span-2">
+              <label htmlFor="ln-collat" className="block text-xs font-semibold">Collateral Notes (optional)</label>
+              <input id="ln-collat" placeholder="e.g. Coconut land harvest assignment / chattel" className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5 text-sm" value={collateralNotes} onChange={(e) => setCollateralNotes(e.target.value)} />
             </div>
           </div>
           <div className="mt-4 flex justify-end gap-2">
@@ -572,11 +808,24 @@ export function LendingPage({ userRole }: { userRole: string }) {
                               Release
                             </button>
                           ) : null}
+                          {l.status === 'APPLIED' || l.status === 'APPROVED' ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRejectLoanId(l.id);
+                                setRejectLoanReason('');
+                              }}
+                              className="inline-flex items-center gap-0.5 rounded border border-rose-700 px-2 py-1 text-[11px] font-semibold text-rose-800 hover:bg-rose-50"
+                            >
+                              <XCircle className="h-3 w-3" /> Reject
+                            </button>
+                          ) : null}
                           <button
                             type="button"
                             onClick={() => {
                               setSelectedLoanId(l.id);
-                              setDrawerTab(l.status === 'ACTIVE' || l.status === 'PAST_DUE' || l.status === 'RESTRUCTURED' ? 'payment' : 'schedule');
+                              setPayoffQuote(null);
+                              setDrawerTab(l.status === 'ACTIVE' || l.status === 'PAST_DUE' || l.status === 'RESTRUCTURED' || l.status === 'UNDER_COLLECTION' ? 'payment' : 'schedule');
                             }}
                             className="rounded border border-[#1E3A5F] px-2.5 py-1 text-[11px] font-semibold text-[#1E3A5F] hover:bg-[#1E3A5F] hover:text-white"
                           >
@@ -784,6 +1033,12 @@ export function LendingPage({ userRole }: { userRole: string }) {
                     value={releaseCvRef}
                     onChange={(e) => setReleaseCvRef(e.target.value)}
                   />
+                  <input
+                    placeholder="Promissory Note (PN) Ref"
+                    className="rounded border border-[#C9CFD7] bg-white px-2.5 py-1.5 text-xs"
+                    value={releasePnRef}
+                    onChange={(e) => setReleasePnRef(e.target.value)}
+                  />
                   <button
                     type="button"
                     disabled={releaseMutation.isPending}
@@ -792,6 +1047,40 @@ export function LendingPage({ userRole }: { userRole: string }) {
                   >
                     {releaseMutation.isPending ? 'Releasing...' : `Release ${formatPhp(selectedLoan.netProceedsAmount)} Now`}
                   </button>
+                </div>
+              </div>
+            ) : null}
+
+            {(selectedLoan.status === 'ACTIVE' || selectedLoan.status === 'PAST_DUE' || selectedLoan.status === 'RESTRUCTURED' || selectedLoan.status === 'UNDER_COLLECTION') ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-[#E2E5E9] bg-[#FAFBF9] px-3 py-2 text-xs">
+                <span className="text-[#596375]">
+                  {selectedLoan.pnRef ? <>PN Ref: <strong className="font-mono text-[#1E3A5F]">{selectedLoan.pnRef}</strong></> : 'Collection & Recovery Controls'}
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {selectedLoan.status !== 'UNDER_COLLECTION' ? (
+                    <button
+                      type="button"
+                      disabled={underCollectionMutation.isPending}
+                      onClick={() => underCollectionMutation.mutate(selectedLoan.id)}
+                      className="rounded border border-amber-700 px-2.5 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-50"
+                    >
+                      Mark Under Collection
+                    </button>
+                  ) : null}
+                  {hasRole(userRole, [ROLES.BranchHead, ROLES.SystemAdmin]) ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setWriteOffOpen(true);
+                        setWriteOffBrRef('');
+                        setWriteOffReason('');
+                        setWriteOffIdemKey(createIdempotencyKey());
+                      }}
+                      className="rounded border border-rose-700 px-2.5 py-1 text-[11px] font-semibold text-rose-800 hover:bg-rose-50"
+                    >
+                      Board Write-Off
+                    </button>
+                  ) : null}
                 </div>
               </div>
             ) : null}
@@ -870,7 +1159,8 @@ export function LendingPage({ userRole }: { userRole: string }) {
 
             {drawerTab === 'payment' ? (
               <div className="space-y-4">
-                {selectedLoan.status === 'ACTIVE' || selectedLoan.status === 'PAST_DUE' || selectedLoan.status === 'RESTRUCTURED' ? (
+                {selectedLoan.status === 'ACTIVE' || selectedLoan.status === 'PAST_DUE' || selectedLoan.status === 'RESTRUCTURED' || selectedLoan.status === 'UNDER_COLLECTION' ? (
+                  <>
                   <div className="rounded-md border border-[#E2E5E9] bg-[#FAFBF9] p-4">
                     <h4 className="text-xs font-bold text-[#1E3A5F]">Collect Loan Repayment</h4>
                     <div className="mt-2.5 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -919,6 +1209,49 @@ export function LendingPage({ userRole }: { userRole: string }) {
                       {collectPaymentMutation.isPending ? 'Posting Payment...' : 'Post Loan Payment'}
                     </button>
                   </div>
+
+                  {/* Early Full Payoff Calculator & Settlement */}
+                  <div className="rounded-md border border-[#C5D4E6] bg-[#EEF4FA] p-4 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 font-bold text-[#1E3A5F]">
+                        <Calculator className="h-3.5 w-3.5" /> Early Full Loan Payoff Calculator
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <input type="date" className="rounded border border-[#C9CFD7] bg-white px-2 py-1 text-xs" value={payoffDate} onChange={(e) => setPayoffDate(e.target.value)} />
+                        <button
+                          type="button"
+                          disabled={fetchPayoffQuoteMutation.isPending}
+                          onClick={() => fetchPayoffQuoteMutation.mutate()}
+                          className="rounded bg-[#1E3A5F] px-3 py-1 font-semibold text-white hover:bg-[#162C49] disabled:opacity-50"
+                        >
+                          Compute Payoff Quote
+                        </button>
+                      </div>
+                    </div>
+                    {payoffQuote && payoffQuote.loanId === selectedLoan.id ? (
+                      <div className="mt-3 space-y-2 rounded border border-[#C5D4E6] bg-white p-3 tabular-nums">
+                        <p className="text-[11px] font-semibold text-[#596375]">Policy Mode: {payoffQuote.earlyPayoffMode}</p>
+                        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                          <div><span className="text-[#596375]">Principal</span><p className="font-mono font-bold">{formatPhp(payoffQuote.remainingPrincipal)}</p></div>
+                          <div><span className="text-[#596375]">Accrued Interest</span><p className="font-mono font-semibold">{formatPhp(payoffQuote.accruedInterestDue)}</p></div>
+                          <div><span className="text-[#596375]">Unearned Rebated</span><p className="font-mono font-semibold text-emerald-700">{formatPhp(payoffQuote.unearnedInterestRebated)}</p></div>
+                          <div><span className="text-[#596375]">Total Payoff</span><p className="font-mono font-bold text-[#1E3A5F]">{formatPhp(payoffQuote.totalPayoffAmount)}</p></div>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                          <input placeholder="Physical BIR OR Ref (opt.)" className="rounded border border-[#C9CFD7] px-2.5 py-1 text-xs" value={payoffOrRef} onChange={(e) => setPayoffOrRef(e.target.value)} />
+                          <button
+                            type="button"
+                            disabled={settlePayoffMutation.isPending}
+                            onClick={() => settlePayoffMutation.mutate()}
+                            className="rounded bg-emerald-700 px-3.5 py-1.5 font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+                          >
+                            {settlePayoffMutation.isPending ? 'Settling...' : `Settle Full Payoff (${formatPhp(payoffQuote.totalPayoffAmount)})`}
+                          </button>
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+                  </>
                 ) : null}
 
                 <div>
@@ -929,17 +1262,46 @@ export function LendingPage({ userRole }: { userRole: string }) {
                     </div>
                   ) : (
                     <div className="mt-2 space-y-1.5">
-                      {(paymentsQuery.data ?? []).map((p) => (
-                        <div key={p.id} className="flex items-center justify-between rounded border border-[#E2E5E9] px-3 py-2 text-xs tabular-nums">
-                          <div>
-                            <p className="font-mono font-semibold text-[#1E3A5F]">{p.referenceNo} {p.orRef ? `· ${p.orRef}` : ''}</p>
-                            <p className="text-[11px] text-[#596375]">
-                              {p.businessDate} · Prin {formatPhp(p.principalAllocated)} · Int {formatPhp(p.interestAllocated)} · Pen {formatPhp(p.penaltyAllocated)}
-                            </p>
+                      {(paymentsQuery.data ?? []).map((p) => {
+                        const pendingRev = (paymentReversalsQuery.data ?? []).find((r) => r.paymentId === p.id && r.status === 'PENDING_APPROVAL');
+                        return (
+                          <div key={p.id} className="flex flex-wrap items-center justify-between gap-2 rounded border border-[#E2E5E9] px-3 py-2 text-xs tabular-nums">
+                            <div>
+                              <p className="font-mono font-semibold text-[#1E3A5F]">
+                                {p.referenceNo} {p.orRef ? `· ${p.orRef}` : ''}{' '}
+                                {p.isReversed ? <StatusBadge status="REVERSED" /> : null}
+                              </p>
+                              <p className="text-[11px] text-[#596375]">
+                                {p.businessDate} · Prin {formatPhp(p.principalAllocated)} · Int {formatPhp(p.interestAllocated)} · Pen {formatPhp(p.penaltyAllocated)}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono font-bold">{formatPhp(p.amountReceived)}</span>
+                              {!p.isReversed && !pendingRev ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setRevPayTarget(p);
+                                    setRevPayReason('');
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded border border-rose-700 px-2 py-0.5 text-[11px] font-semibold text-rose-800 hover:bg-rose-50"
+                                >
+                                  <RotateCcw className="h-3 w-3" /> Reverse
+                                </button>
+                              ) : pendingRev ? (
+                                <button
+                                  type="button"
+                                  disabled={approvePayRevMutation.isPending}
+                                  onClick={() => approvePayRevMutation.mutate({ loanId: selectedLoan.id, paymentId: p.id })}
+                                  className="rounded bg-rose-700 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-rose-800 disabled:opacity-50"
+                                >
+                                  Approve Reversal
+                                </button>
+                              ) : null}
+                            </div>
                           </div>
-                          <span className="font-mono font-bold">{formatPhp(p.amountReceived)}</span>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -967,6 +1329,14 @@ export function LendingPage({ userRole }: { userRole: string }) {
                       <select id="rest-method" className="mt-1 w-full rounded border border-[#C9CFD7] bg-white px-2.5 py-1.5 text-xs" value={restMethod} onChange={(e) => setRestMethod(e.target.value)}>
                         <option value="FLAT_ADD_ON">Flat Add-On</option>
                         <option value="DIMINISHING_BALANCE">Diminishing Balance</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="rest-arrears" className="block text-[11px] font-semibold">Unsettled Arrears Handling</label>
+                      <select id="rest-arrears" className="mt-1 w-full rounded border border-[#C9CFD7] bg-white px-2.5 py-1.5 text-xs" value={restArrearsMode} onChange={(e) => { setRestArrearsMode(e.target.value); setRestIdemKey(createIdempotencyKey()); }}>
+                        <option value="CASH_FIRST_ONLY">Cash First Only (Block if Arrears)</option>
+                        <option value="DUAL_WAIVER">Board Waiver of Overdue Int &amp; Pen</option>
+                        <option value="CAPITALIZE">Capitalize into New Principal (Posts GL)</option>
                       </select>
                     </div>
                     <div>
@@ -1008,6 +1378,49 @@ export function LendingPage({ userRole }: { userRole: string }) {
           </div>
         ) : null}
       </SlideOverDrawer>
+
+      <ModalDialog open={Boolean(rejectLoanId)} title="Reject / Cancel Loan Application" onClose={() => setRejectLoanId(null)}>
+        <div className="space-y-3 text-xs">
+          <div>
+            <label className="block font-semibold">Rejection Reason *</label>
+            <input className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5" value={rejectLoanReason} onChange={(e) => setRejectLoanReason(e.target.value)} placeholder="e.g. Borrower withdrew application / incomplete co-makers" />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setRejectLoanId(null)} className="rounded border border-[#C9CFD7] px-3 py-1.5 font-semibold text-[#596375]">Cancel</button>
+            <button type="button" disabled={rejectLoanMutation.isPending || !rejectLoanReason.trim()} onClick={() => rejectLoanMutation.mutate()} className="rounded bg-rose-700 px-4 py-1.5 font-semibold text-white disabled:opacity-50">Confirm Reject</button>
+          </div>
+        </div>
+      </ModalDialog>
+
+      <ModalDialog open={writeOffOpen} title={selectedLoan ? `Board Loan Write-Off — ${selectedLoan.loanNo}` : 'Loan Write-Off'} subtitle="Posts Dr Bad Debt Expense / Cr Loans Receivable and closes the loan balance." onClose={() => setWriteOffOpen(false)}>
+        <div className="space-y-3 text-xs">
+          <div>
+            <label className="block font-semibold">Board Resolution Ref *</label>
+            <input className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5" value={writeOffBrRef} onChange={(e) => setWriteOffBrRef(e.target.value)} placeholder="e.g. BR-2026-WO-01" />
+          </div>
+          <div>
+            <label className="block font-semibold">Write-Off Justification *</label>
+            <input className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5" value={writeOffReason} onChange={(e) => setWriteOffReason(e.target.value)} placeholder="Uncollectible after documented collection efforts" />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setWriteOffOpen(false)} className="rounded border border-[#C9CFD7] px-3 py-1.5 font-semibold text-[#596375]">Cancel</button>
+            <button type="button" disabled={writeOffMutation.isPending || !writeOffBrRef.trim() || !writeOffReason.trim()} onClick={() => writeOffMutation.mutate()} className="rounded bg-rose-700 px-4 py-1.5 font-semibold text-white disabled:opacity-50">Confirm Write-Off</button>
+          </div>
+        </div>
+      </ModalDialog>
+
+      <ModalDialog open={Boolean(revPayTarget)} title={revPayTarget ? `Reverse Loan Payment — ${revPayTarget.referenceNo}` : 'Reverse Payment'} subtitle="Requires 2nd sign-off; restores installments, reverses Treasury & GL, and permanently voids BIR OR." onClose={() => setRevPayTarget(null)}>
+        <div className="space-y-3 text-xs">
+          <div>
+            <label className="block font-semibold">Documented Reversal Reason (min 4 chars) *</label>
+            <input className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5" value={revPayReason} onChange={(e) => setRevPayReason(e.target.value)} placeholder="e.g. Wrong loan number credited; re-posted under new OR" />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setRevPayTarget(null)} className="rounded border border-[#C9CFD7] px-3 py-1.5 font-semibold text-[#596375]">Cancel</button>
+            <button type="button" disabled={reqPayRevMutation.isPending || revPayReason.trim().length < 4} onClick={() => reqPayRevMutation.mutate()} className="rounded bg-rose-700 px-4 py-1.5 font-semibold text-white disabled:opacity-50">Submit Reversal Request</button>
+          </div>
+        </div>
+      </ModalDialog>
     </div>
   );
 }

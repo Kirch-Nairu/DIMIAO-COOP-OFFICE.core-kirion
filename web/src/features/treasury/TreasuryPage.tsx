@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, Landmark, Printer } from 'lucide-react';
+import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, Landmark, Printer, RotateCcw } from 'lucide-react';
 import {
   apiRequest,
   createIdempotencyKey,
@@ -8,7 +8,7 @@ import {
   getManilaBusinessDate,
   openPostPdfBlob,
 } from '../../shared/apiClient';
-import { EmptyState, NoticeBanner, StatusBadge } from '../../shared/components';
+import { EmptyState, ModalDialog, NoticeBanner, StatusBadge } from '../../shared/components';
 import { DISBURSEMENT_DEBIT_ROLE_OPTIONS, RECEIPT_CREDIT_ROLE_OPTIONS } from '../../shared/coopLabels';
 
 interface CashBankAccount {
@@ -35,6 +35,14 @@ interface CashTransactionItem {
   sourceModule: string;
   orCvRef: string | null;
   recordedAtUtc: string;
+}
+
+interface TreasuryReversalItem {
+  id: string;
+  transactionId: string;
+  businessDate: string;
+  reason: string;
+  status: string;
 }
 
 export function TreasuryPage() {
@@ -71,6 +79,8 @@ export function TreasuryPage() {
   const [transferIdemKey, setTransferIdemKey] = useState(() => createIdempotencyKey());
 
   const [printingTxId, setPrintingTxId] = useState<string | null>(null);
+  const [reverseTxTarget, setReverseTxTarget] = useState<CashTransactionItem | null>(null);
+  const [reverseTxReason, setReverseTxReason] = useState('');
   const [notice, setNotice] = useState<{ tone: 'info' | 'success' | 'error'; text: string } | null>(null);
 
   const accountsQuery = useQuery({
@@ -81,6 +91,11 @@ export function TreasuryPage() {
   const transactionsQuery = useQuery({
     queryKey: ['treasury-transactions'],
     queryFn: () => apiRequest<CashTransactionItem[]>('/api/v1/treasury/transactions?limit=50'),
+  });
+
+  const reversalsQuery = useQuery({
+    queryKey: ['treasury-reversals'],
+    queryFn: () => apiRequest<TreasuryReversalItem[]>('/api/v1/treasury/reversals?status=PENDING_APPROVAL'),
   });
 
   const accounts = accountsQuery.data ?? [];
@@ -95,9 +110,40 @@ export function TreasuryPage() {
   const invalidateTreasury = () => {
     qc.invalidateQueries({ queryKey: ['treasury-accounts'] });
     qc.invalidateQueries({ queryKey: ['treasury-transactions'] });
-    qc.invalidateQueries({ queryKey: ['dash-treasury-accounts'] });
-    qc.invalidateQueries({ queryKey: ['dash-parity'] });
+    qc.invalidateQueries({ queryKey: ['treasury-reversals'] });
+    qc.invalidateQueries({ queryKey: ['dashboard-summary'] });
   };
+
+  const requestReverseTxMutation = useMutation({
+    mutationFn: () => {
+      if (!reverseTxTarget) return Promise.reject(new Error('No transaction selected.'));
+      return apiRequest(`/api/v1/treasury/transactions/${reverseTxTarget.id}/reverse-request`, {
+        method: 'POST',
+        idempotencyKey: `tr-rev-req-${reverseTxTarget.id}`,
+        body: JSON.stringify({ businessDate: getManilaBusinessDate(), reason: reverseTxReason.trim() }),
+      });
+    },
+    onSuccess: () => {
+      setReverseTxTarget(null);
+      setReverseTxReason('');
+      invalidateTreasury();
+      setNotice({ tone: 'info', text: 'Treasury reversal requested. Requires 2nd sign-off (Bookkeeper / Branch Head) to execute.' });
+    },
+    onError: (e: Error) => setNotice({ tone: 'error', text: e.message }),
+  });
+
+  const approveReverseTxMutation = useMutation({
+    mutationFn: (txId: string) =>
+      apiRequest(`/api/v1/treasury/transactions/${txId}/approve`, {
+        method: 'POST',
+        idempotencyKey: `tr-rev-app-${txId}`,
+      }),
+    onSuccess: () => {
+      invalidateTreasury();
+      setNotice({ tone: 'success', text: 'Treasury reversal approved: cash balance & GL reversed, physical serial permanently VOIDED.' });
+    },
+    onError: (e: Error) => setNotice({ tone: 'error', text: e.message }),
+  });
 
   const receiptMutation = useMutation({
     mutationFn: () => {
@@ -468,29 +514,52 @@ export function TreasuryPage() {
                     <td className="px-3 py-2 font-mono text-[#596375]">{tx.orCvRef ?? '—'}</td>
                     <td className="px-3 py-2 text-right font-mono font-semibold">{formatPhp(tx.amount)}</td>
                     <td className="px-3 py-2 text-right whitespace-nowrap">
-                      {tx.direction === 'RECEIPT' ? (
-                        <button
-                          type="button"
-                          disabled={printingTxId === tx.id}
-                          onClick={() => handlePrintPdf(tx, 'slip')}
-                          className="inline-flex items-center gap-1 rounded border border-[#1E3A5F] px-2.5 py-1 text-[11px] font-semibold text-[#1E3A5F] hover:bg-[#1E3A5F] hover:text-white disabled:opacity-50"
-                        >
-                          <Printer className="h-3 w-3" />
-                          Payment Slip PDF
-                        </button>
-                      ) : tx.direction === 'DISBURSEMENT' ? (
-                        <button
-                          type="button"
-                          disabled={printingTxId === tx.id}
-                          onClick={() => handlePrintPdf(tx, 'voucher')}
-                          className="inline-flex items-center gap-1 rounded border border-[#1E3A5F] px-2.5 py-1 text-[11px] font-semibold text-[#1E3A5F] hover:bg-[#1E3A5F] hover:text-white disabled:opacity-50"
-                        >
-                          <Printer className="h-3 w-3" />
-                          Cash Voucher PDF
-                        </button>
-                      ) : (
-                        <span className="text-[#596375]">—</span>
-                      )}
+                      <div className="inline-flex items-center gap-1.5">
+                        {tx.direction === 'RECEIPT' ? (
+                          <button
+                            type="button"
+                            disabled={printingTxId === tx.id}
+                            onClick={() => handlePrintPdf(tx, 'slip')}
+                            className="inline-flex items-center gap-1 rounded border border-[#1E3A5F] px-2.5 py-1 text-[11px] font-semibold text-[#1E3A5F] hover:bg-[#1E3A5F] hover:text-white disabled:opacity-50"
+                          >
+                            <Printer className="h-3 w-3" />
+                            Slip PDF
+                          </button>
+                        ) : tx.direction === 'DISBURSEMENT' ? (
+                          <button
+                            type="button"
+                            disabled={printingTxId === tx.id}
+                            onClick={() => handlePrintPdf(tx, 'voucher')}
+                            className="inline-flex items-center gap-1 rounded border border-[#1E3A5F] px-2.5 py-1 text-[11px] font-semibold text-[#1E3A5F] hover:bg-[#1E3A5F] hover:text-white disabled:opacity-50"
+                          >
+                            <Printer className="h-3 w-3" />
+                            Voucher PDF
+                          </button>
+                        ) : null}
+                        {tx.sourceModule === 'Treasury' && tx.direction !== 'OPENING' ? (
+                          (reversalsQuery.data ?? []).some((r) => r.transactionId === tx.id && r.status === 'PENDING_APPROVAL') ? (
+                            <button
+                              type="button"
+                              disabled={approveReverseTxMutation.isPending}
+                              onClick={() => approveReverseTxMutation.mutate(tx.id)}
+                              className="rounded bg-rose-700 px-2 py-1 text-[11px] font-semibold text-white hover:bg-rose-800 disabled:opacity-50"
+                            >
+                              Approve Reversal
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setReverseTxTarget(tx);
+                                setReverseTxReason('');
+                              }}
+                              className="inline-flex items-center gap-1 rounded border border-rose-700 px-2 py-1 text-[11px] font-semibold text-rose-800 hover:bg-rose-50"
+                            >
+                              <RotateCcw className="h-3 w-3" /> Reverse
+                            </button>
+                          )
+                        ) : null}
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -499,6 +568,16 @@ export function TreasuryPage() {
           </div>
         )}
       </section>
+
+      <ModalDialog open={Boolean(reverseTxTarget)} title={reverseTxTarget ? `Reverse Treasury Transaction — ${reverseTxTarget.referenceNo}` : 'Reverse Transaction'} subtitle="Reverses standalone Treasury receipt/disbursement/transfer atomically with GL and permanently voids physical serial." onClose={() => setReverseTxTarget(null)}>
+        <div className="space-y-3 text-xs">
+          <div><label className="block font-semibold">Documented Reversal Reason (min 4 chars) *</label><input className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5" value={reverseTxReason} onChange={(e) => setReverseTxReason(e.target.value)} placeholder="e.g. Incorrect expense amount; re-issued under new CV" /></div>
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setReverseTxTarget(null)} className="rounded border border-[#C9CFD7] px-3 py-1.5 font-semibold text-[#596375]">Cancel</button>
+            <button type="button" disabled={requestReverseTxMutation.isPending || reverseTxReason.trim().length < 4} onClick={() => requestReverseTxMutation.mutate()} className="rounded bg-rose-700 px-4 py-1.5 font-semibold text-white disabled:opacity-50">Submit Reversal Request</button>
+          </div>
+        </div>
+      </ModalDialog>
     </div>
   );
 }

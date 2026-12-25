@@ -19,6 +19,8 @@ public static class SystemAccountRoles
     public const string PenaltyIncome = "PENALTY_INCOME";
     public const string OtherOperatingIncome = "OTHER_OPERATING_INCOME";
     public const string OfficeAdminExpense = "OFFICE_ADMIN_EXPENSE";
+    public const string BadDebtExpense = "BAD_DEBT_EXPENSE";
+    public const string AllowanceForProbableLosses = "ALLOWANCE_PROBABLE_LOSSES";
     public const string OpeningBalanceEquity = "OPENING_BALANCE_EQUITY";
 }
 
@@ -125,6 +127,7 @@ public interface IAccountingGlService
     Task<ChartAccountDto> ResolveAccountByRoleAsync(string systemRole, CancellationToken cancellationToken);
     Task<ChartAccountDto> GetAccountByIdAsync(Guid accountId, CancellationToken cancellationToken);
     Task<JournalEntryDto> PostOperationalEntryInActiveTxAsync(PostJournalCommand command, CancellationToken cancellationToken);
+    Task<JournalEntryDto> ReverseJournalEntryInActiveTxAsync(Guid originalJournalEntryId, DateOnly businessDate, string reason, CancellationToken cancellationToken);
     Task<decimal> GetPostedAccountNetBalanceByRoleAsync(string systemRole, CancellationToken cancellationToken);
     Task<TrialBalanceReportDto> GetTrialBalanceAsync(CancellationToken cancellationToken);
 }
