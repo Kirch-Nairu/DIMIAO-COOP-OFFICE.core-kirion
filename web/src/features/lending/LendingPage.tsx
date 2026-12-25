@@ -1,8 +1,8 @@
 import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, FileText, PlusCircle, RefreshCw } from 'lucide-react';
-import { apiRequest, createIdempotencyKey, formatPhp, getManilaBusinessDate } from '../../shared/apiClient';
-import { EmptyState, NoticeBanner, SlideOverDrawer, StatusBadge } from '../../shared/components';
+import { AlertTriangle, ChevronLeft, ChevronRight, FileText, PlusCircle, RefreshCw, Search } from 'lucide-react';
+import { apiRequest, apiRequestPaged, createIdempotencyKey, formatPhp, getManilaBusinessDate } from '../../shared/apiClient';
+import { EmptyState, MemberAutocomplete, NoticeBanner, SlideOverDrawer, StatusBadge } from '../../shared/components';
 import { formatInterestMethod, formatLoanProduct, formatPercent, hasRole, ROLES } from '../../shared/coopLabels';
 
 interface MemberSummary {
@@ -105,11 +105,15 @@ export function LendingPage({ userRole }: { userRole: string }) {
 
   // New Loan Application form
   const [memberId, setMemberId] = useState('');
+  const [selectedBorrowerLabel, setSelectedBorrowerLabel] = useState('');
   const [productCode, setProductCode] = useState('REGULAR_LOAN');
   const [principalAmount, setPrincipalAmount] = useState('');
   const [purpose, setPurpose] = useState('');
   const [applicationDate, setApplicationDate] = useState(getManilaBusinessDate());
   const [applyIdemKey, setApplyIdemKey] = useState(() => createIdempotencyKey());
+  const [loanSearch, setLoanSearch] = useState('');
+  const [loanPage, setLoanPage] = useState(1);
+  const loanPageSize = 25;
 
   // Loan Detail Drawer state
   const [selectedLoanId, setSelectedLoanId] = useState<string | null>(null);
@@ -144,8 +148,12 @@ export function LendingPage({ userRole }: { userRole: string }) {
   });
 
   const loansQuery = useQuery({
-    queryKey: ['loans-list'],
-    queryFn: () => apiRequest<LoanDto[]>('/api/v1/loans'),
+    queryKey: ['loans-list', loanSearch, loanPage],
+    queryFn: () => {
+      const qs = new URLSearchParams({ page: String(loanPage), pageSize: String(loanPageSize) });
+      if (loanSearch.trim()) qs.set('search', loanSearch.trim());
+      return apiRequestPaged<LoanDto>(`/api/v1/loans?${qs.toString()}`);
+    },
   });
 
   const pastDueQuery = useQuery({
@@ -182,11 +190,14 @@ export function LendingPage({ userRole }: { userRole: string }) {
     return map;
   }, [membersQuery.data]);
 
+  const loanItems = useMemo(() => loansQuery.data?.items ?? [], [loansQuery.data]);
+  const totalLoans = loansQuery.data?.totalCount ?? 0;
+
   const loanMap = useMemo(() => {
     const map = new Map<string, LoanDto>();
-    for (const l of loansQuery.data ?? []) map.set(l.id, l);
+    for (const l of loanItems) map.set(l.id, l);
     return map;
-  }, [loansQuery.data]);
+  }, [loanItems]);
 
   const selectedLoan = selectedLoanId ? loanMap.get(selectedLoanId) ?? null : null;
   const effectiveCashId = cashBankAccountId || (treasuryQuery.data?.[0]?.id ?? '');
@@ -391,20 +402,17 @@ export function LendingPage({ userRole }: { userRole: string }) {
           <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
             <div>
               <label htmlFor="ln-member" className="block text-xs font-semibold">Borrower *</label>
-              <select
+              <MemberAutocomplete
                 id="ln-member"
-                className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5 text-sm"
                 value={memberId}
-                onChange={(e) => {
-                  setMemberId(e.target.value);
+                selectedLabel={selectedBorrowerLabel}
+                placeholder="Search member code or name..."
+                onSelect={(m) => {
+                  setMemberId(m?.id ?? '');
+                  setSelectedBorrowerLabel(m ? `${m.memberCode} — ${m.fullName}` : '');
                   setApplyIdemKey(createIdempotencyKey());
                 }}
-              >
-                <option value="">Select member...</option>
-                {(membersQuery.data ?? []).map((m) => (
-                  <option key={m.id} value={m.id}>{m.memberCode} — {m.fullName}</option>
-                ))}
-              </select>
+              />
             </div>
             <div>
               <label htmlFor="ln-product" className="block text-xs font-semibold">Loan Product *</label>
@@ -465,8 +473,20 @@ export function LendingPage({ userRole }: { userRole: string }) {
       {/* Loans Portfolio Table */}
       <section className="rounded-lg border border-[#E2E5E9] bg-white p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-bold text-[#1E3A5F]">Loan Portfolio ({(loansQuery.data ?? []).length})</h3>
-          <div className="flex items-center gap-2 text-xs">
+          <h3 className="text-sm font-bold text-[#1E3A5F]">Loan Portfolio ({totalLoans.toLocaleString()})</h3>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <div className="relative min-w-[180px]">
+              <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-[#596375]" />
+              <input
+                placeholder="Search loan no. or purpose..."
+                className="w-full rounded border border-[#C9CFD7] py-1 pl-8 pr-2.5 text-xs"
+                value={loanSearch}
+                onChange={(e) => {
+                  setLoanSearch(e.target.value);
+                  setLoanPage(1);
+                }}
+              />
+            </div>
             <span className="text-[#596375]">Disbursement Account:</span>
             <select
               aria-label="Default disbursement account"
@@ -481,7 +501,7 @@ export function LendingPage({ userRole }: { userRole: string }) {
           </div>
         </div>
 
-        {(loansQuery.data ?? []).length === 0 ? (
+        {loanItems.length === 0 ? (
           <div className="mt-4">
             <EmptyState
               title="No loans recorded yet"
@@ -489,6 +509,7 @@ export function LendingPage({ userRole }: { userRole: string }) {
             />
           </div>
         ) : (
+          <>
           <div className="mt-3 overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="border-b border-[#E2E5E9] bg-[#F7F7F5] text-[#596375]">
@@ -504,7 +525,7 @@ export function LendingPage({ userRole }: { userRole: string }) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E2E5E9] tabular-nums">
-                {(loansQuery.data ?? []).map((l) => {
+                {loanItems.map((l) => {
                   const borrower = memberMap.get(l.memberId);
                   return (
                     <tr
@@ -569,6 +590,22 @@ export function LendingPage({ userRole }: { userRole: string }) {
               </tbody>
             </table>
           </div>
+          {totalLoans > loanPageSize ? (
+            <div className="mt-3 flex items-center justify-between border-t border-[#E2E5E9] pt-3 text-xs text-[#596375]">
+              <span className="tabular-nums">
+                Page {loanPage} of {Math.max(1, Math.ceil(totalLoans / loanPageSize))}
+              </span>
+              <div className="flex gap-1.5">
+                <button type="button" disabled={loanPage <= 1} onClick={() => setLoanPage((p) => Math.max(1, p - 1))} className="inline-flex items-center gap-1 rounded border border-[#C9CFD7] px-2.5 py-1 font-semibold text-[#1E3A5F] disabled:opacity-40">
+                  <ChevronLeft className="h-3.5 w-3.5" /> Prev
+                </button>
+                <button type="button" disabled={loanPage >= Math.ceil(totalLoans / loanPageSize)} onClick={() => setLoanPage((p) => p + 1)} className="inline-flex items-center gap-1 rounded border border-[#C9CFD7] px-2.5 py-1 font-semibold text-[#1E3A5F] disabled:opacity-40">
+                  Next <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          ) : null}
+          </>
         )}
       </section>
 

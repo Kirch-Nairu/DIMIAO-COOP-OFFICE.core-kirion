@@ -72,6 +72,15 @@ public sealed record ApplyLoanCommand(
     string Purpose,
     DateOnly? ApplicationDate = null);
 
+public sealed record LoanDashboardStatsDto(
+    int ActiveLoanCount,
+    decimal ActiveLoanPrincipal,
+    int AppliedLoanCount,
+    int ApprovedLoanCount,
+    int PastDueInstallmentCount,
+    decimal PastDueTotalAmount,
+    int PendingPenaltyCount);
+
 public interface ILendingService
 {
     Task<LoanDto> ApplyLoanAsync(ApplyLoanCommand command, CancellationToken cancellationToken);
@@ -89,9 +98,11 @@ public interface ILendingService
         CancellationToken cancellationToken);
     Task<LoanDto> GetLoanByIdAsync(Guid loanId, CancellationToken cancellationToken);
     Task<IReadOnlyList<LoanDto>> ListLoansAsync(Guid? memberId, string? status, CancellationToken cancellationToken);
+    Task<(IReadOnlyList<LoanDto> Items, int TotalCount)> ListLoansPagedAsync(Guid? memberId, string? status, string? search, int page, int pageSize, CancellationToken cancellationToken);
     Task<IReadOnlyList<LoanInstallmentDto>> GetLoanScheduleAsync(Guid loanId, bool includeSuperseded, CancellationToken cancellationToken);
     Task<IReadOnlyList<LoanPaymentDto>> ListLoanPaymentsAsync(Guid loanId, CancellationToken cancellationToken);
     Task<decimal> GetMemberTotalLoanInterestPaidAsync(Guid memberId, DateOnly? fromDate, DateOnly? toDate, CancellationToken cancellationToken);
     Task<int> GetMemberMaxPastDueDaysAsync(Guid memberId, DateOnly asOfDate, CancellationToken cancellationToken);
     Task<bool> LoanNumberExistsAsync(string loanNo, CancellationToken cancellationToken);
+    Task<LoanDashboardStatsDto> GetDashboardStatsAsync(DateOnly asOfDate, CancellationToken cancellationToken);
 }

@@ -1,14 +1,8 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Banknote, PackagePlus, ShoppingBag } from 'lucide-react';
-import { apiRequest, createIdempotencyKey, formatPhp, getManilaBusinessDate } from '../../shared/apiClient';
-import { EmptyState, ModalDialog, NoticeBanner, StatusBadge } from '../../shared/components';
-
-interface MemberSummary {
-  id: string;
-  memberCode: string;
-  fullName: string;
-}
+import { Banknote, ChevronLeft, ChevronRight, PackagePlus, Search, ShoppingBag } from 'lucide-react';
+import { apiRequest, apiRequestPaged, createIdempotencyKey, formatPhp, getManilaBusinessDate } from '../../shared/apiClient';
+import { EmptyState, MemberAutocomplete, ModalDialog, NoticeBanner, StatusBadge } from '../../shared/components';
 
 interface CatalogItem {
   id: string;
@@ -47,6 +41,7 @@ export function CommercialDocumentsPage() {
   // Sale Invoice form
   const [isWalkIn, setIsWalkIn] = useState(false);
   const [memberId, setMemberId] = useState('');
+  const [selectedMemberLabel, setSelectedMemberLabel] = useState('');
   const [buyerName, setBuyerName] = useState('');
   const [itemId, setItemId] = useState('');
   const [quantity, setQuantity] = useState('1');
@@ -55,6 +50,9 @@ export function CommercialDocumentsPage() {
   const [orSiRef, setOrSiRef] = useState('');
   const [businessDate, setBusinessDate] = useState(getManilaBusinessDate());
   const [saleIdemKey, setSaleIdemKey] = useState(() => createIdempotencyKey());
+  const [invoiceSearch, setInvoiceSearch] = useState('');
+  const [invoicePage, setInvoicePage] = useState(1);
+  const invoicePageSize = 25;
 
   // Add Catalog Item modal
   const [showAddCatalog, setShowAddCatalog] = useState(false);
@@ -72,19 +70,18 @@ export function CommercialDocumentsPage() {
 
   const [notice, setNotice] = useState<{ tone: 'info' | 'success' | 'error'; text: string } | null>(null);
 
-  const membersQuery = useQuery({
-    queryKey: ['comm-members'],
-    queryFn: () => apiRequest<MemberSummary[]>('/api/v1/members?limit=500'),
-  });
-
   const catalogQuery = useQuery({
     queryKey: ['comm-catalog'],
     queryFn: () => apiRequest<CatalogItem[]>('/api/v1/commercial/catalog'),
   });
 
   const invoicesQuery = useQuery({
-    queryKey: ['comm-invoices'],
-    queryFn: () => apiRequest<Invoice[]>('/api/v1/commercial/invoices'),
+    queryKey: ['comm-invoices', invoiceSearch, invoicePage],
+    queryFn: () => {
+      const qs = new URLSearchParams({ page: String(invoicePage), pageSize: String(invoicePageSize) });
+      if (invoiceSearch.trim()) qs.set('search', invoiceSearch.trim());
+      return apiRequestPaged<Invoice>(`/api/v1/commercial/invoices?${qs.toString()}`);
+    },
   });
 
   const treasuryQuery = useQuery({
@@ -270,20 +267,17 @@ export function CommercialDocumentsPage() {
           ) : (
             <div>
               <label htmlFor="sale-member" className="block text-xs font-semibold">Cooperative Member (Links Patronage) *</label>
-              <select
+              <MemberAutocomplete
                 id="sale-member"
-                className="mt-1 w-full rounded border border-[#C9CFD7] px-3 py-1.5 text-sm"
                 value={memberId}
-                onChange={(e) => {
-                  setMemberId(e.target.value);
+                selectedLabel={selectedMemberLabel}
+                placeholder="Search member code or name..."
+                onSelect={(m) => {
+                  setMemberId(m?.id ?? '');
+                  setSelectedMemberLabel(m ? `${m.memberCode} — ${m.fullName}` : '');
                   setSaleIdemKey(createIdempotencyKey());
                 }}
-              >
-                <option value="">Select member...</option>
-                {(membersQuery.data ?? []).map((m) => (
-                  <option key={m.id} value={m.id}>{m.memberCode} — {m.fullName}</option>
-                ))}
-              </select>
+              />
             </div>
           )}
 
@@ -389,12 +383,29 @@ export function CommercialDocumentsPage() {
 
       {/* Invoices & Trade AR Register */}
       <section className="rounded-lg border border-[#E2E5E9] bg-white p-5">
-        <h3 className="text-sm font-bold text-[#1E3A5F]">Trading Invoices &amp; Trade AR ({(invoicesQuery.data ?? []).length})</h3>
-        {(invoicesQuery.data ?? []).length === 0 ? (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h3 className="text-sm font-bold text-[#1E3A5F]">
+            Trading Invoices &amp; Trade AR ({(invoicesQuery.data?.totalCount ?? 0).toLocaleString()})
+          </h3>
+          <div className="relative min-w-[200px]">
+            <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-[#596375]" />
+            <input
+              placeholder="Search invoice, buyer, item..."
+              className="w-full rounded border border-[#C9CFD7] py-1 pl-8 pr-2.5 text-xs"
+              value={invoiceSearch}
+              onChange={(e) => {
+                setInvoiceSearch(e.target.value);
+                setInvoicePage(1);
+              }}
+            />
+          </div>
+        </div>
+        {(invoicesQuery.data?.items ?? []).length === 0 ? (
           <div className="mt-3">
             <EmptyState title="No trading invoices yet" description="Sales and service invoices posted above will appear here with live Trade AR balances." />
           </div>
         ) : (
+          <>
           <div className="mt-3 overflow-x-auto">
             <table className="w-full text-left text-xs tabular-nums">
               <thead className="border-b border-[#E2E5E9] bg-[#F7F7F5] text-[#596375]">
@@ -411,7 +422,7 @@ export function CommercialDocumentsPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E2E5E9]">
-                {(invoicesQuery.data ?? []).map((inv) => (
+                {(invoicesQuery.data?.items ?? []).map((inv) => (
                   <tr key={inv.id}>
                     <td className="px-3 py-2 font-mono font-semibold text-[#1E3A5F] whitespace-nowrap">{inv.invoiceNo}</td>
                     <td className="px-3 py-2 font-mono whitespace-nowrap">{inv.businessDate}</td>
@@ -445,6 +456,22 @@ export function CommercialDocumentsPage() {
               </tbody>
             </table>
           </div>
+          {(invoicesQuery.data?.totalCount ?? 0) > invoicePageSize ? (
+            <div className="mt-3 flex items-center justify-between border-t border-[#E2E5E9] pt-3 text-xs text-[#596375]">
+              <span className="tabular-nums">
+                Page {invoicePage} of {Math.max(1, Math.ceil((invoicesQuery.data?.totalCount ?? 0) / invoicePageSize))}
+              </span>
+              <div className="flex gap-1.5">
+                <button type="button" disabled={invoicePage <= 1} onClick={() => setInvoicePage((p) => Math.max(1, p - 1))} className="inline-flex items-center gap-1 rounded border border-[#C9CFD7] px-2.5 py-1 font-semibold text-[#1E3A5F] disabled:opacity-40">
+                  <ChevronLeft className="h-3.5 w-3.5" /> Prev
+                </button>
+                <button type="button" disabled={invoicePage >= Math.ceil((invoicesQuery.data?.totalCount ?? 0) / invoicePageSize)} onClick={() => setInvoicePage((p) => p + 1)} className="inline-flex items-center gap-1 rounded border border-[#C9CFD7] px-2.5 py-1 font-semibold text-[#1E3A5F] disabled:opacity-40">
+                  Next <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          ) : null}
+          </>
         )}
       </section>
 

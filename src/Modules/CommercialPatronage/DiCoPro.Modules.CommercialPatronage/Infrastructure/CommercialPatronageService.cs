@@ -152,6 +152,7 @@ public sealed class CommercialPatronageService(
     {
         var actor = actorContext.RequireRole(CooperativeRoles.SalesClerk, CooperativeRoles.Cashier, CooperativeRoles.Bookkeeper, CooperativeRoles.BranchHead, CooperativeRoles.SystemAdmin);
         await tenancyService.RequireLiveOrPilotAllowedAsync(allowPilot: false, cancellationToken);
+        await tenancyService.RequireModuleEnabledAsync("CommercialPatronage", cancellationToken);
         if (quantity <= 0m)
         {
             throw new DomainRuleException("INVALID_QUANTITY", "Sale quantity must be positive.");
@@ -430,8 +431,46 @@ public sealed class CommercialPatronageService(
 
     public async Task<IReadOnlyList<PatronageInvoiceDto>> ListInvoicesAsync(Guid? memberId, string? paymentStatus, CancellationToken cancellationToken)
     {
+        var (items, _) = await ListInvoicesPagedAsync(memberId, paymentStatus, search: null, page: 1, pageSize: 200, cancellationToken);
+        return items;
+    }
+
+    public async Task<(IReadOnlyList<PatronageInvoiceDto> Items, int TotalCount)> ListInvoicesPagedAsync(
+        Guid? memberId,
+        string? paymentStatus,
+        string? search,
+        int page,
+        int pageSize,
+        CancellationToken cancellationToken)
+    {
         actorContext.RequireAuthenticated();
         await unitOfWork.OpenAsync(cancellationToken);
+
+        var safePage = Math.Max(1, page);
+        var safeSize = Math.Clamp(pageSize, 1, 1000);
+        var offset = (safePage - 1) * safeSize;
+        var st = string.IsNullOrWhiteSpace(paymentStatus) ? null : paymentStatus.Trim().ToUpperInvariant();
+        var s = string.IsNullOrWhiteSpace(search) ? null : search.Trim();
+        var likeVal = s is null ? null : $"%{s}%";
+
+        int totalCount;
+        await using (var countCmd = unitOfWork.Connection.CreateCommand())
+        {
+            countCmd.Transaction = unitOfWork.CurrentTransaction;
+            countCmd.CommandText = """
+                SELECT COUNT(*)
+                FROM commercial.patronage_invoices
+                WHERE (@mid IS NULL OR member_id = @mid)
+                  AND (@st IS NULL OR payment_status = @st)
+                  AND (@search IS NULL OR invoice_no ILIKE @like OR buyer_name ILIKE @like OR item_name ILIKE @like);
+                """;
+            countCmd.Parameters.Add(new NpgsqlParameter("mid", NpgsqlDbType.Uuid) { Value = (object?)memberId ?? DBNull.Value });
+            countCmd.Parameters.Add(new NpgsqlParameter("st", NpgsqlDbType.Text) { Value = (object?)st ?? DBNull.Value });
+            countCmd.Parameters.Add(new NpgsqlParameter("search", NpgsqlDbType.Text) { Value = (object?)s ?? DBNull.Value });
+            countCmd.Parameters.Add(new NpgsqlParameter("like", NpgsqlDbType.Text) { Value = (object?)likeVal ?? DBNull.Value });
+            totalCount = Convert.ToInt32(await countCmd.ExecuteScalarAsync(cancellationToken));
+        }
+
         await using var cmd = unitOfWork.Connection.CreateCommand();
         cmd.Transaction = unitOfWork.CurrentTransaction;
         cmd.CommandText = """
@@ -441,12 +480,16 @@ public sealed class CommercialPatronageService(
             FROM commercial.patronage_invoices
             WHERE (@mid IS NULL OR member_id = @mid)
               AND (@st IS NULL OR payment_status = @st)
+              AND (@search IS NULL OR invoice_no ILIKE @like OR buyer_name ILIKE @like OR item_name ILIKE @like)
             ORDER BY recorded_at_utc DESC
-            LIMIT 200;
+            LIMIT @lim OFFSET @off;
             """;
         cmd.Parameters.Add(new NpgsqlParameter("mid", NpgsqlDbType.Uuid) { Value = (object?)memberId ?? DBNull.Value });
-        var st = string.IsNullOrWhiteSpace(paymentStatus) ? null : paymentStatus.Trim().ToUpperInvariant();
         cmd.Parameters.Add(new NpgsqlParameter("st", NpgsqlDbType.Text) { Value = (object?)st ?? DBNull.Value });
+        cmd.Parameters.Add(new NpgsqlParameter("search", NpgsqlDbType.Text) { Value = (object?)s ?? DBNull.Value });
+        cmd.Parameters.Add(new NpgsqlParameter("like", NpgsqlDbType.Text) { Value = (object?)likeVal ?? DBNull.Value });
+        cmd.Parameters.AddWithValue("lim", safeSize);
+        cmd.Parameters.AddWithValue("off", offset);
 
         var list = new List<PatronageInvoiceDto>();
         await using var r = await cmd.ExecuteReaderAsync(cancellationToken);
@@ -455,7 +498,25 @@ public sealed class CommercialPatronageService(
             list.Add(ReadInvoice(r));
         }
 
-        return list;
+        return (list, totalCount);
+    }
+
+    public async Task<CommercialDashboardStatsDto> GetDashboardStatsAsync(CancellationToken cancellationToken)
+    {
+        actorContext.RequireRole(
+            CooperativeRoles.SalesClerk, CooperativeRoles.Cashier, CooperativeRoles.Bookkeeper,
+            CooperativeRoles.BranchHead, CooperativeRoles.AuditOversight, CooperativeRoles.SystemAdmin);
+        await unitOfWork.OpenAsync(cancellationToken);
+        await using var cmd = unitOfWork.Connection.CreateCommand();
+        cmd.Transaction = unitOfWork.CurrentTransaction;
+        cmd.CommandText = """
+            SELECT COUNT(*), COALESCE(SUM(balance_due), 0)
+            FROM commercial.patronage_invoices
+            WHERE payment_status IN ('UNPAID', 'PARTIALLY_PAID');
+            """;
+        await using var r = await cmd.ExecuteReaderAsync(cancellationToken);
+        await r.ReadAsync(cancellationToken);
+        return new CommercialDashboardStatsDto(r.GetInt32(0), r.GetDecimal(1));
     }
 
     public async Task<MemberPatronageSummaryDto> GetMemberPatronageSummaryAsync(Guid memberId, CancellationToken cancellationToken)

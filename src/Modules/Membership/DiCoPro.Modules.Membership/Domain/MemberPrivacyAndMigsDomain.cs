@@ -77,13 +77,22 @@ public static class MemberPrivacyAndMigsDomain
         int seminarsAttendedCurrentYear,
         decimal paidUpCbuBalance,
         int maxPastDueDays,
-        MigsPolicyPayload policy)
+        MigsPolicyPayload policy,
+        string? membershipType = null,
+        bool attendedGeneralAssemblyCurrentYear = false)
     {
         var findings = new List<string>();
 
         if (policy.RequireActiveMembership && !string.Equals(membershipStatus, MembershipStatuses.Active, StringComparison.OrdinalIgnoreCase))
         {
             findings.Add($"Membership status is '{membershipStatus}' (ACTIVE required).");
+        }
+
+        if (policy.RegularMembersOnly &&
+            !string.IsNullOrWhiteSpace(membershipType) &&
+            !string.Equals(membershipType, MembershipTypes.Regular, StringComparison.OrdinalIgnoreCase))
+        {
+            findings.Add($"Membership type is '{membershipType}' (REGULAR membership required for MIGS).");
         }
 
         if (paidUpCbuBalance < policy.MinimumPaidUpCbu)
@@ -99,6 +108,11 @@ public static class MemberPrivacyAndMigsDomain
         if (seminarsAttendedCurrentYear < policy.MinimumSeminarsPerYear)
         {
             findings.Add($"Seminars attended this year ({seminarsAttendedCurrentYear}) is below required minimum ({policy.MinimumSeminarsPerYear}).");
+        }
+
+        if (policy.RequireGeneralAssemblyAttendance && !attendedGeneralAssemblyCurrentYear)
+        {
+            findings.Add("General Assembly attendance is required this year (no GA activity recorded).");
         }
 
         var good = findings.Count == 0;

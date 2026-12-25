@@ -62,6 +62,7 @@ public interface IPlatformTenancyService
 {
     Task<OfficeProfileDto> GetOfficeProfileAsync(CancellationToken cancellationToken);
     Task RequireLiveOrPilotAllowedAsync(bool allowPilot, CancellationToken cancellationToken);
+    Task RequireModuleEnabledAsync(string moduleKey, CancellationToken cancellationToken);
     Task<bool> IsSmallBranchOverrideEnabledAsync(CancellationToken cancellationToken);
     Task AdvanceOnboardingStateAsync(string targetState, DateOnly? cutOffDate, CancellationToken cancellationToken, Guid? cutoffPreparedByUserId = null);
     Task<AuthenticatedActor?> ValidateSessionTokenAsync(string rawSessionToken, CancellationToken cancellationToken);

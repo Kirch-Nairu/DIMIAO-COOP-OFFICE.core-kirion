@@ -47,6 +47,10 @@ public sealed record MemberPatronageSummaryDto(
     bool IncludeLoanInterestToggleActive,
     decimal TotalPatronageBase);
 
+public sealed record CommercialDashboardStatsDto(
+    int OpenArInvoiceCount,
+    decimal OpenArTotal);
+
 public interface ICommercialPatronageService
 {
     Task<IReadOnlyList<CatalogItemDto>> SeedDefaultCatalogAsync(CancellationToken cancellationToken);
@@ -74,6 +78,8 @@ public interface ICommercialPatronageService
         CancellationToken cancellationToken);
 
     Task<IReadOnlyList<PatronageInvoiceDto>> ListInvoicesAsync(Guid? memberId, string? paymentStatus, CancellationToken cancellationToken);
+    Task<(IReadOnlyList<PatronageInvoiceDto> Items, int TotalCount)> ListInvoicesPagedAsync(Guid? memberId, string? paymentStatus, string? search, int page, int pageSize, CancellationToken cancellationToken);
     Task<MemberPatronageSummaryDto> GetMemberPatronageSummaryAsync(Guid memberId, CancellationToken cancellationToken);
     Task<decimal> GetMemberOpenTradeArAsync(Guid memberId, CancellationToken cancellationToken);
+    Task<CommercialDashboardStatsDto> GetDashboardStatsAsync(CancellationToken cancellationToken);
 }

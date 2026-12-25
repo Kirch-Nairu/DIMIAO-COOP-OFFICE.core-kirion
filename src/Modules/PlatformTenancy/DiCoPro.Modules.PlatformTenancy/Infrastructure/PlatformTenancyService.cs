@@ -724,6 +724,291 @@ public sealed class PlatformTenancyService(
         }
     }
 
+    public async Task<StaffUserDto> UpdateStaffUserAsync(
+        Guid userId,
+        string fullName,
+        string role,
+        bool isActive,
+        CancellationToken cancellationToken)
+    {
+        var actor = actorContext.RequireRole(CooperativeRoles.SystemAdmin, CooperativeRoles.BranchHead);
+        if (string.IsNullOrWhiteSpace(fullName))
+        {
+            throw new DomainRuleException("INVALID_STAFF_USER", "Staff full name is required.");
+        }
+
+        if (!CooperativeRoles.All.Contains(role, StringComparer.Ordinal))
+        {
+            throw new DomainRuleException("INVALID_ROLE", $"Unsupported role '{role}'.");
+        }
+
+        if (userId == actor.UserId && !isActive)
+        {
+            throw new DomainRuleException("SELF_DEACTIVATION_BLOCKED", "You cannot deactivate your own active administrator account.");
+        }
+
+        await unitOfWork.BeginTransactionAsync(cancellationToken);
+        try
+        {
+            var existing = await GetStaffUserForUpdateAsync(userId, cancellationToken);
+
+            var wasAdmin = existing.Role is CooperativeRoles.BranchHead or CooperativeRoles.SystemAdmin;
+            var remainsActiveAdmin = isActive && role is CooperativeRoles.BranchHead or CooperativeRoles.SystemAdmin;
+            if (wasAdmin && existing.IsActive && !remainsActiveAdmin)
+            {
+                await using var countCmd = unitOfWork.Connection.CreateCommand();
+                countCmd.Transaction = unitOfWork.CurrentTransaction;
+                countCmd.CommandText = """
+                    SELECT COUNT(*)
+                    FROM platform.staff_users
+                    WHERE is_active = TRUE AND id <> @id AND role IN ('BranchHead', 'SystemAdmin');
+                    """;
+                countCmd.Parameters.AddWithValue("id", userId);
+                var otherAdmins = Convert.ToInt64(await countCmd.ExecuteScalarAsync(cancellationToken));
+                if (otherAdmins == 0)
+                {
+                    throw new DomainRuleException("LAST_ADMIN_PROTECTED", "Cannot deactivate or demote the last active Branch Head / System Admin.");
+                }
+            }
+
+            await using (var updCmd = unitOfWork.Connection.CreateCommand())
+            {
+                updCmd.Transaction = unitOfWork.CurrentTransaction;
+                updCmd.CommandText = """
+                    UPDATE platform.staff_users
+                    SET full_name = @fn, role = @role, is_active = @act
+                    WHERE id = @id;
+                    """;
+                updCmd.Parameters.AddWithValue("fn", fullName.Trim());
+                updCmd.Parameters.AddWithValue("role", role);
+                updCmd.Parameters.AddWithValue("act", isActive);
+                updCmd.Parameters.AddWithValue("id", userId);
+                await updCmd.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            // Immediately revoke active sessions whenever deactivated or role changes
+            if (!isActive || !string.Equals(existing.Role, role, StringComparison.Ordinal))
+            {
+                await RevokeAllSessionsForUserInActiveTxAsync(userId, cancellationToken);
+            }
+
+            var updated = existing with
+            {
+                FullName = fullName.Trim(),
+                Role = role,
+                IsActive = isActive
+            };
+
+            await auditService.WriteAuditEventAsync(new WriteAuditEventCommand(
+                "PlatformTenancy",
+                isActive ? "UpdateStaffUser" : "DeactivateStaffUser",
+                "StaffUser",
+                userId.ToString(),
+                $"Updated staff account '{existing.Username}': Role '{existing.Role}' -> '{role}', Active {existing.IsActive} -> {isActive}.",
+                BeforeState: new { existing.FullName, existing.Role, existing.IsActive },
+                AfterState: new { updated.FullName, updated.Role, updated.IsActive }), cancellationToken);
+
+            await unitOfWork.CommitAsync(cancellationToken);
+            return updated;
+        }
+        catch
+        {
+            await unitOfWork.RollbackAsync(cancellationToken);
+            throw;
+        }
+    }
+
+    public async Task<StaffUserDto> UnlockStaffUserAsync(Guid userId, CancellationToken cancellationToken)
+    {
+        var actor = actorContext.RequireRole(CooperativeRoles.SystemAdmin, CooperativeRoles.BranchHead);
+        await unitOfWork.BeginTransactionAsync(cancellationToken);
+        try
+        {
+            var existing = await GetStaffUserForUpdateAsync(userId, cancellationToken);
+            await using (var cmd = unitOfWork.Connection.CreateCommand())
+            {
+                cmd.Transaction = unitOfWork.CurrentTransaction;
+                cmd.CommandText = """
+                    UPDATE platform.staff_users
+                    SET failed_login_count = 0, locked_until_utc = NULL
+                    WHERE id = @id;
+                    """;
+                cmd.Parameters.AddWithValue("id", userId);
+                await cmd.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            var updated = existing with { FailedLoginCount = 0, LockedUntilUtc = null };
+            await auditService.WriteAuditEventAsync(new WriteAuditEventCommand(
+                "PlatformTenancy",
+                "UnlockStaffUser",
+                "StaffUser",
+                userId.ToString(),
+                $"Unlocked staff account '{existing.Username}' (cleared failed login lockout) by '{actor.Username}'."), cancellationToken);
+
+            await unitOfWork.CommitAsync(cancellationToken);
+            return updated;
+        }
+        catch
+        {
+            await unitOfWork.RollbackAsync(cancellationToken);
+            throw;
+        }
+    }
+
+    public async Task<StaffUserDto> ResetStaffPasswordAsync(Guid userId, string temporaryPassword, CancellationToken cancellationToken)
+    {
+        var actor = actorContext.RequireRole(CooperativeRoles.SystemAdmin, CooperativeRoles.BranchHead);
+        if (userId == actor.UserId)
+        {
+            throw new DomainRuleException("SELF_RESET_USE_CHANGE_PASSWORD", "Use your own Security & MFA page to change your own password.");
+        }
+
+        if (string.IsNullOrWhiteSpace(temporaryPassword) || temporaryPassword.Length < 8)
+        {
+            throw new DomainRuleException("WEAK_PASSWORD", "Temporary password must be at least 8 characters long.");
+        }
+
+        await unitOfWork.BeginTransactionAsync(cancellationToken);
+        try
+        {
+            var existing = await GetStaffUserForUpdateAsync(userId, cancellationToken);
+            var hash = PasswordHasher.HashPassword(temporaryPassword);
+
+            await using (var cmd = unitOfWork.Connection.CreateCommand())
+            {
+                cmd.Transaction = unitOfWork.CurrentTransaction;
+                cmd.CommandText = """
+                    UPDATE platform.staff_users
+                    SET password_hash = @ph,
+                        must_change_password = TRUE,
+                        failed_login_count = 0,
+                        locked_until_utc = NULL
+                    WHERE id = @id;
+                    """;
+                cmd.Parameters.AddWithValue("ph", hash);
+                cmd.Parameters.AddWithValue("id", userId);
+                await cmd.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            await RevokeAllSessionsForUserInActiveTxAsync(userId, cancellationToken);
+
+            var updated = existing with
+            {
+                MustChangePassword = true,
+                FailedLoginCount = 0,
+                LockedUntilUtc = null
+            };
+
+            await auditService.WriteAuditEventAsync(new WriteAuditEventCommand(
+                "PlatformTenancy",
+                "ResetStaffPassword",
+                "StaffUser",
+                userId.ToString(),
+                $"Reset password for '{existing.Username}' with mandatory first-login rotation and revoked all active sessions (by '{actor.Username}')."), cancellationToken);
+
+            await unitOfWork.CommitAsync(cancellationToken);
+            return updated;
+        }
+        catch
+        {
+            await unitOfWork.RollbackAsync(cancellationToken);
+            throw;
+        }
+    }
+
+    public async Task<StaffUserDto> AdminResetStaffMfaAsync(Guid userId, string reason, CancellationToken cancellationToken)
+    {
+        var actor = actorContext.RequireRole(CooperativeRoles.SystemAdmin, CooperativeRoles.BranchHead);
+        if (userId == actor.UserId)
+        {
+            throw new ForbiddenOperationException("Admin MFA reset cannot be performed on your own account. Use the standard MFA disable flow or another administrator.");
+        }
+
+        if (string.IsNullOrWhiteSpace(reason) || reason.Trim().Length < 4)
+        {
+            throw new DomainRuleException("MFA_RESET_REASON_REQUIRED", "A documented reason (min 4 characters) is required to perform an administrative MFA reset.");
+        }
+
+        await unitOfWork.BeginTransactionAsync(cancellationToken);
+        try
+        {
+            var existing = await GetStaffUserForUpdateAsync(userId, cancellationToken);
+            await using (var cmd = unitOfWork.Connection.CreateCommand())
+            {
+                cmd.Transaction = unitOfWork.CurrentTransaction;
+                cmd.CommandText = """
+                    UPDATE platform.staff_users
+                    SET totp_enabled = FALSE,
+                        totp_secret_base32 = NULL,
+                        totp_last_used_step = NULL,
+                        totp_recovery_hashes_jsonb = NULL
+                    WHERE id = @id;
+                    """;
+                cmd.Parameters.AddWithValue("id", userId);
+                await cmd.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            await RevokeAllSessionsForUserInActiveTxAsync(userId, cancellationToken);
+
+            var updated = existing with { MfaEnabled = false };
+            await auditService.WriteAuditEventAsync(new WriteAuditEventCommand(
+                "PlatformTenancy",
+                "AdminResetStaffMfa",
+                "StaffUser",
+                userId.ToString(),
+                $"Admin MFA reset executed for '{existing.Username}' by '{actor.Username}'. Reason: {reason.Trim()}. All sessions revoked.",
+                OverrideUsed: true), cancellationToken);
+
+            await unitOfWork.CommitAsync(cancellationToken);
+            return updated;
+        }
+        catch
+        {
+            await unitOfWork.RollbackAsync(cancellationToken);
+            throw;
+        }
+    }
+
+    private async Task<StaffUserDto> GetStaffUserForUpdateAsync(Guid userId, CancellationToken cancellationToken)
+    {
+        await using var cmd = unitOfWork.Connection.CreateCommand();
+        cmd.Transaction = unitOfWork.CurrentTransaction;
+        cmd.CommandText = """
+            SELECT id, username, full_name, role, is_active, must_change_password, failed_login_count, locked_until_utc, created_at_utc, totp_enabled
+            FROM platform.staff_users
+            WHERE id = @id
+            FOR UPDATE;
+            """;
+        cmd.Parameters.AddWithValue("id", userId);
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            throw new NotFoundDomainException($"Staff user '{userId}' was not found.");
+        }
+
+        return new StaffUserDto(
+            reader.GetGuid(0),
+            reader.GetString(1),
+            reader.GetString(2),
+            reader.GetString(3),
+            reader.GetBoolean(4),
+            reader.GetBoolean(5),
+            reader.GetInt32(6),
+            reader.IsDBNull(7) ? null : reader.GetFieldValue<DateTimeOffset>(7),
+            reader.GetFieldValue<DateTimeOffset>(8),
+            reader.GetBoolean(9));
+    }
+
+    private async Task RevokeAllSessionsForUserInActiveTxAsync(Guid userId, CancellationToken cancellationToken)
+    {
+        await using var cmd = unitOfWork.Connection.CreateCommand();
+        cmd.Transaction = unitOfWork.CurrentTransaction;
+        cmd.CommandText = "UPDATE platform.sessions SET revoked_at_utc = @now WHERE user_id = @uid AND revoked_at_utc IS NULL;";
+        cmd.Parameters.AddWithValue("now", clock.UtcNow);
+        cmd.Parameters.AddWithValue("uid", userId);
+        await cmd.ExecuteNonQueryAsync(cancellationToken);
+    }
+
     public async Task<IReadOnlyList<StaffUserDto>> ListStaffUsersAsync(CancellationToken cancellationToken)
     {
         actorContext.RequireRole(CooperativeRoles.SystemAdmin, CooperativeRoles.BranchHead, CooperativeRoles.AuditOversight);
@@ -958,6 +1243,22 @@ public sealed class PlatformTenancyService(
         throw new DomainRuleException(
             "ONBOARDING_NOT_LIVE",
             $"Operational financial posting is locked while onboarding is in state '{office.OnboardingState}'. Complete Opening Balance Lock first.");
+    }
+
+    public async Task RequireModuleEnabledAsync(string moduleKey, CancellationToken cancellationToken)
+    {
+        var office = await GetOfficeProfileAsync(cancellationToken);
+        if (office.EnabledModules.Count == 0)
+        {
+            return;
+        }
+
+        if (!office.EnabledModules.Contains(moduleKey, StringComparer.OrdinalIgnoreCase))
+        {
+            throw new DomainRuleException(
+                "MODULE_DISABLED",
+                $"Cooperative module '{moduleKey}' is currently disabled in Office Profile settings.");
+        }
     }
 
     public async Task<bool> IsSmallBranchOverrideEnabledAsync(CancellationToken cancellationToken)

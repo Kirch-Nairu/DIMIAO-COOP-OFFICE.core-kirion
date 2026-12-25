@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Calculator, CheckCircle2, RotateCcw, SlidersHorizontal } from 'lucide-react';
+import { Calculator, CheckCircle2, RotateCcw, SlidersHorizontal, XCircle } from 'lucide-react';
 import { apiRequest, formatPhp, getManilaBusinessDate } from '../../shared/apiClient';
 import { EmptyState, ModalDialog, NoticeBanner, StatusBadge } from '../../shared/components';
 import { formatLoanProduct } from '../../shared/coopLabels';
@@ -43,7 +43,7 @@ export function PolicyDashboardPage({ onboardingState }: { onboardingState?: str
   const [boardResolutionRef, setBoardResolutionRef] = useState('');
   const [effectiveFrom, setEffectiveFrom] = useState(getManilaBusinessDate());
 
-  // Human percentage inputs for Loan Products (converted to decimal on API submit!)
+  // Human percentage inputs for Loan Products (hydrated from active policy JSON!)
   const [ratePct, setRatePct] = useState('2.0');
   const [termMonths, setTermMonths] = useState('6');
   const [serviceChargePct, setServiceChargePct] = useState('3.0');
@@ -51,6 +51,19 @@ export function PolicyDashboardPage({ onboardingState }: { onboardingState?: str
   const [cbuRetPct, setCbuRetPct] = useState('0.0');
   const [penaltyPct, setPenaltyPct] = useState('1.0');
   const [maturityPenaltyPct, setMaturityPenaltyPct] = useState('3.0');
+  const [restructureTermMonths, setRestructureTermMonths] = useState('3');
+  const [maxRestructures, setMaxRestructures] = useState('2');
+  const [gracePeriodDays, setGracePeriodDays] = useState('0');
+  const [maturityPenaltyBase, setMaturityPenaltyBase] = useState('PER_OVERDUE_INSTALLMENT');
+  const [maturityPenaltyFrequency, setMaturityPenaltyFrequency] = useState('MONTHLY');
+  const [earlyPayoffMode, setEarlyPayoffMode] = useState('FULL_SCHEDULED_INTEREST');
+  const [maxConcurrentActiveLoans, setMaxConcurrentActiveLoans] = useState('1');
+  const [maxLoanToCbuMultiple, setMaxLoanToCbuMultiple] = useState('0');
+  const [underwritingGateMode, setUnderwritingGateMode] = useState('WARN');
+  const [savingsRetentionHoldMode, setSavingsRetentionHoldMode] = useState('WITHDRAWABLE_ANYTIME');
+  const [allowCashFirstOnly, setAllowCashFirstOnly] = useState(false);
+  const [allowDualWaiver, setAllowDualWaiver] = useState(true);
+  const [allowCapitalize, setAllowCapitalize] = useState(true);
 
   // Approval Matrix inputs
   const [highValDisb, setHighValDisb] = useState('25000');
@@ -62,16 +75,21 @@ export function PolicyDashboardPage({ onboardingState }: { onboardingState?: str
   const [maxPastDueDays, setMaxPastDueDays] = useState('30');
   const [minSeminars, setMinSeminars] = useState('1');
   const [requireActiveMembership, setRequireActiveMembership] = useState(true);
+  const [regularMembersOnly, setRegularMembersOnly] = useState(false);
+  const [requireGaAttendance, setRequireGaAttendance] = useState(false);
 
   // Operating Toggles inputs
   const [stageAsDraft, setStageAsDraft] = useState(false);
   const [includeLoanInterest, setIncludeLoanInterest] = useState(true);
   const [manualPenaltyReview, setManualPenaltyReview] = useState(true);
+  const [maxMemberTradeArLimit, setMaxMemberTradeArLimit] = useState('0');
 
-  // Rollback modal state
+  // Rollback & Reject modals
   const [rollbackTarget, setRollbackTarget] = useState<PolicyVersion | null>(null);
   const [rollbackBrRef, setRollbackBrRef] = useState('');
   const [rollbackEffDate, setRollbackEffDate] = useState(getManilaBusinessDate());
+  const [rejectTarget, setRejectTarget] = useState<PolicyVersion | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
 
   const [preview, setPreview] = useState<DryRunPreview | null>(null);
   const [notice, setNotice] = useState<{ tone: 'info' | 'success' | 'error'; text: string } | null>(null);
@@ -81,27 +99,105 @@ export function PolicyDashboardPage({ onboardingState }: { onboardingState?: str
     queryFn: () => apiRequest<PolicyVersion[]>('/api/v1/policies'),
   });
 
+  const hydrateFromActivePolicies = useCallback((targetTab: EditorTab, list: PolicyVersion[] | undefined) => {
+    if (!list || list.length === 0) return;
+
+    const findActive = (domain: string, key: string) =>
+      list.find((p) => p.policyDomain === domain && p.policyKey === key && p.status === 'ACTIVE');
+
+    if (targetTab === 'REGULAR_LOAN' || targetTab === 'DIMINISHING_LOAN') {
+      const active = findActive('LOAN_PRODUCT', targetTab);
+      if (!active) return;
+      try {
+        const j = JSON.parse(active.payloadJson) as Record<string, unknown>;
+        setRatePct(String(Number(((Number(j.monthlyInterestRate) || 0) * 100).toFixed(3))));
+        setTermMonths(String(j.standardTermMonths ?? (targetTab === 'DIMINISHING_LOAN' ? 12 : 6)));
+        setServiceChargePct(String(Number(((Number(j.serviceChargeRate) || 0) * 100).toFixed(3))));
+        setSavingsRetPct(String(Number(((Number(j.savingsRetentionRate) || 0) * 100).toFixed(3))));
+        setCbuRetPct(String(Number(((Number(j.cbuRetentionRate) || 0) * 100).toFixed(3))));
+        setPenaltyPct(String(Number(((Number(j.monthlyPenaltyRate) || 0) * 100).toFixed(3))));
+        setMaturityPenaltyPct(String(Number(((Number(j.maturityDefaultPenaltyRate) || 0) * 100).toFixed(3))));
+        setRestructureTermMonths(String(j.restructureTermMonths ?? (targetTab === 'DIMINISHING_LOAN' ? 6 : 3)));
+        setMaxRestructures(String(j.maxRestructures ?? 2));
+        setGracePeriodDays(String(j.gracePeriodDays ?? 0));
+        setMaturityPenaltyBase(String(j.maturityPenaltyBase ?? 'PER_OVERDUE_INSTALLMENT'));
+        setMaturityPenaltyFrequency(String(j.maturityPenaltyFrequency ?? 'MONTHLY'));
+        setEarlyPayoffMode(String(j.earlyPayoffMode ?? 'FULL_SCHEDULED_INTEREST'));
+        setMaxConcurrentActiveLoans(String(j.maxConcurrentActiveLoans ?? 1));
+        setMaxLoanToCbuMultiple(String(j.maxLoanToCbuMultiple ?? 0));
+        setUnderwritingGateMode(String(j.underwritingGateMode ?? 'WARN'));
+        setSavingsRetentionHoldMode(String(j.savingsRetentionHoldMode ?? 'WITHDRAWABLE_ANYTIME'));
+        const modes = Array.isArray(j.allowedRestructureArrearsModes) ? (j.allowedRestructureArrearsModes as string[]) : ['DUAL_WAIVER', 'CAPITALIZE'];
+        setAllowCashFirstOnly(modes.includes('CASH_FIRST_ONLY'));
+        setAllowDualWaiver(modes.includes('DUAL_WAIVER'));
+        setAllowCapitalize(modes.includes('CAPITALIZE'));
+      } catch {
+        // leave existing values if JSON cannot be parsed
+      }
+      return;
+    }
+
+    if (targetTab === 'APPROVAL_MATRIX') {
+      const active = findActive('APPROVAL_MATRIX', 'DEFAULT');
+      if (!active) return;
+      try {
+        const j = JSON.parse(active.payloadJson) as Record<string, unknown>;
+        setHighValDisb(String(j.highValueDisbursementThreshold ?? 25000));
+        setHighValLoan(String(j.highValueLoanThreshold ?? 50000));
+        setRequireWithdrawalDual(Boolean(j.requireMakerCheckerOnWithdrawals ?? true));
+      } catch {
+        // ignore
+      }
+      return;
+    }
+
+    if (targetTab === 'MIGS_RULE') {
+      const active = findActive('MIGS_RULE', 'DEFAULT');
+      if (!active) return;
+      try {
+        const j = JSON.parse(active.payloadJson) as Record<string, unknown>;
+        setMinPaidUpCbu(String(j.minimumPaidUpCbu ?? 1200));
+        setMaxPastDueDays(String(j.maxAllowedPastDueDays ?? 30));
+        setMinSeminars(String(j.minimumSeminarsPerYear ?? 1));
+        setRequireActiveMembership(Boolean(j.requireActiveMembership ?? true));
+        setRegularMembersOnly(Boolean(j.regularMembersOnly ?? false));
+        setRequireGaAttendance(Boolean(j.requireGeneralAssemblyAttendance ?? false));
+      } catch {
+        // ignore
+      }
+      return;
+    }
+
+    const active = findActive('OPERATING_TOGGLES', 'DEFAULT');
+    if (!active) return;
+    try {
+      const j = JSON.parse(active.payloadJson) as Record<string, unknown>;
+      setStageAsDraft(Boolean(j.stageOperationalJournalsAsDraft ?? false));
+      setIncludeLoanInterest(Boolean(j.includeLoanInterestInPatronage ?? true));
+      setManualPenaltyReview(Boolean(j.requireManualPenaltyReview ?? true));
+      setMaxMemberTradeArLimit(String(j.maxMemberTradeArLimit ?? 0));
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    hydrateFromActivePolicies(tab, policiesQuery.data);
+  }, [tab, policiesQuery.data, hydrateFromActivePolicies]);
+
   const switchTab = (next: EditorTab) => {
     setTab(next);
     setPreview(null);
-    if (next === 'REGULAR_LOAN') {
-      setRatePct('2.0');
-      setTermMonths('6');
-      setServiceChargePct('3.0');
-      setSavingsRetPct('0.5');
-      setCbuRetPct('0.0');
-    } else if (next === 'DIMINISHING_LOAN') {
-      setRatePct('1.5');
-      setTermMonths('12');
-      setServiceChargePct('2.0');
-      setSavingsRetPct('0.5');
-      setCbuRetPct('1.0');
-    }
+    hydrateFromActivePolicies(next, policiesQuery.data);
   };
 
   const buildActivePayload = (): { policyDomain: string; policyKey: string; payload: unknown } => {
     if (tab === 'REGULAR_LOAN' || tab === 'DIMINISHING_LOAN') {
       const isDim = tab === 'DIMINISHING_LOAN';
+      const modes: string[] = [];
+      if (allowCashFirstOnly) modes.push('CASH_FIRST_ONLY');
+      if (allowDualWaiver) modes.push('DUAL_WAIVER');
+      if (allowCapitalize) modes.push('CAPITALIZE');
       return {
         policyDomain: 'LOAN_PRODUCT',
         policyKey: tab,
@@ -117,9 +213,18 @@ export function PolicyDashboardPage({ onboardingState }: { onboardingState?: str
           monthlyPenaltyRate: (Number(penaltyPct) || 0) / 100,
           maturityDefaultPenaltyRate: (Number(maturityPenaltyPct) || 0) / 100,
           restructureMonthlyInterestRate: (Number(ratePct) || 0) / 100,
-          restructureTermMonths: isDim ? 6 : 3,
-          maxRestructures: 2,
+          restructureTermMonths: Number(restructureTermMonths) || (isDim ? 6 : 3),
+          maxRestructures: Number(maxRestructures) || 0,
           paymentAllocationOrder: ['Penalty', 'Interest', 'Principal', 'Other'],
+          gracePeriodDays: Number(gracePeriodDays) || 0,
+          maturityPenaltyBase,
+          maturityPenaltyFrequency,
+          earlyPayoffMode,
+          maxConcurrentActiveLoans: Number(maxConcurrentActiveLoans) || 0,
+          maxLoanToCbuMultiple: Number(maxLoanToCbuMultiple) || 0,
+          underwritingGateMode,
+          savingsRetentionHoldMode,
+          allowedRestructureArrearsModes: modes.length > 0 ? modes : ['CASH_FIRST_ONLY'],
         },
       };
     }
@@ -129,8 +234,8 @@ export function PolicyDashboardPage({ onboardingState }: { onboardingState?: str
         policyDomain: 'APPROVAL_MATRIX',
         policyKey: 'DEFAULT',
         payload: {
-          highValueDisbursementThreshold: Number(highValDisb) || 25000,
-          highValueLoanThreshold: Number(highValLoan) || 50000,
+          highValueDisbursementThreshold: Number(highValDisb) || 0,
+          highValueLoanThreshold: Number(highValLoan) || 0,
           requireMakerCheckerOnWithdrawals: requireWithdrawalDual,
         },
       };
@@ -141,10 +246,12 @@ export function PolicyDashboardPage({ onboardingState }: { onboardingState?: str
         policyDomain: 'MIGS_RULE',
         policyKey: 'DEFAULT',
         payload: {
-          minimumPaidUpCbu: Number(minPaidUpCbu) || 1200,
-          maxAllowedPastDueDays: Number(maxPastDueDays) || 30,
-          minimumSeminarsPerYear: Number(minSeminars) || 1,
+          minimumPaidUpCbu: Number(minPaidUpCbu) || 0,
+          maxAllowedPastDueDays: Number(maxPastDueDays) || 0,
+          minimumSeminarsPerYear: Number(minSeminars) || 0,
           requireActiveMembership,
+          regularMembersOnly,
+          requireGeneralAssemblyAttendance: requireGaAttendance,
         },
       };
     }
@@ -156,6 +263,7 @@ export function PolicyDashboardPage({ onboardingState }: { onboardingState?: str
         stageOperationalJournalsAsDraft: stageAsDraft,
         includeLoanInterestInPatronage: includeLoanInterest,
         requireManualPenaltyReview: manualPenaltyReview,
+        maxMemberTradeArLimit: Number(maxMemberTradeArLimit) || 0,
       },
     };
   };
@@ -208,7 +316,7 @@ export function PolicyDashboardPage({ onboardingState }: { onboardingState?: str
     onSuccess: () => {
       setBoardResolutionRef('');
       qc.invalidateQueries({ queryKey: ['policies-list'] });
-      qc.invalidateQueries({ queryKey: ['dash-policies'] });
+      qc.invalidateQueries({ queryKey: ['dashboard-summary'] });
       setNotice({ tone: 'success', text: 'Policy version submitted for dual-control 2nd sign-off.' });
     },
     onError: (e: Error) => setNotice({ tone: 'error', text: e.message }),
@@ -218,8 +326,26 @@ export function PolicyDashboardPage({ onboardingState }: { onboardingState?: str
     mutationFn: (id: string) => apiRequest(`/api/v1/policies/${id}/approve`, { method: 'POST' }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['policies-list'] });
-      qc.invalidateQueries({ queryKey: ['dash-policies'] });
+      qc.invalidateQueries({ queryKey: ['dashboard-summary'] });
       setNotice({ tone: 'success', text: 'Policy version approved and activated prospectively (zero retroactive changes to existing loans).' });
+    },
+    onError: (e: Error) => setNotice({ tone: 'error', text: e.message }),
+  });
+
+  const rejectMutation = useMutation({
+    mutationFn: () => {
+      if (!rejectTarget) return Promise.reject(new Error('No policy selected.'));
+      return apiRequest(`/api/v1/policies/${rejectTarget.id}/reject`, {
+        method: 'POST',
+        body: JSON.stringify({ reason: rejectReason.trim() || 'Rejected by reviewing officer' }),
+      });
+    },
+    onSuccess: () => {
+      setRejectTarget(null);
+      setRejectReason('');
+      qc.invalidateQueries({ queryKey: ['policies-list'] });
+      qc.invalidateQueries({ queryKey: ['dashboard-summary'] });
+      setNotice({ tone: 'info', text: 'Pending policy draft rejected and archived.' });
     },
     onError: (e: Error) => setNotice({ tone: 'error', text: e.message }),
   });
@@ -241,7 +367,7 @@ export function PolicyDashboardPage({ onboardingState }: { onboardingState?: str
       setRollbackTarget(null);
       setRollbackBrRef('');
       qc.invalidateQueries({ queryKey: ['policies-list'] });
-      qc.invalidateQueries({ queryKey: ['dash-policies'] });
+      qc.invalidateQueries({ queryKey: ['dashboard-summary'] });
       setNotice({ tone: 'success', text: 'Immutable rollback draft created. Approve with 2nd sign-off to activate.' });
     },
     onError: (e: Error) => setNotice({ tone: 'error', text: e.message }),
@@ -261,7 +387,7 @@ export function PolicyDashboardPage({ onboardingState }: { onboardingState?: str
         <div>
           <h2 className="text-lg font-bold text-[#1E3A5F]">Branch Head Policy Rules &amp; Governance</h2>
           <p className="text-xs text-[#596375]">
-            Versioned cooperative rules with human percentage inputs, ₱10,000 dry-run simulation, maker-checker approval, and immutable rollbacks.
+            Versioned cooperative rules hydrated directly from active policies with dry-run simulation, maker-checker approval, rejection, and immutable rollbacks.
           </p>
         </div>
         {!isLive ? (
@@ -346,6 +472,65 @@ export function PolicyDashboardPage({ onboardingState }: { onboardingState?: str
                   <input aria-label="Maturity default penalty percent" type="number" step="0.1" className="rounded border border-[#C9CFD7] px-2 py-1.5 font-mono text-xs" value={maturityPenaltyPct} onChange={(e) => setMaturityPenaltyPct(e.target.value)} />
                 </div>
               </div>
+              <div>
+                <label htmlFor="pol-rterm" className="block text-xs font-semibold">Restructure Term / Max Restructures</label>
+                <div className="mt-1 grid grid-cols-2 gap-1.5">
+                  <input id="pol-rterm" aria-label="Restructure term months" type="number" min="1" max="120" className="rounded border border-[#C9CFD7] px-2 py-1.5 font-mono text-xs" value={restructureTermMonths} onChange={(e) => setRestructureTermMonths(e.target.value)} />
+                  <input aria-label="Max restructures" type="number" min="0" max="10" className="rounded border border-[#C9CFD7] px-2 py-1.5 font-mono text-xs" value={maxRestructures} onChange={(e) => setMaxRestructures(e.target.value)} />
+                </div>
+              </div>
+              <div>
+                <label htmlFor="pol-grace" className="block text-xs font-semibold">Grace Period (Days)</label>
+                <input id="pol-grace" type="number" min="0" max="90" className="mt-1 w-full rounded border border-[#C9CFD7] px-3 py-1.5 font-mono text-sm" value={gracePeriodDays} onChange={(e) => setGracePeriodDays(e.target.value)} />
+              </div>
+              <div>
+                <label htmlFor="pol-mbase" className="block text-xs font-semibold">Maturity Penalty Base</label>
+                <select id="pol-mbase" className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5 text-xs" value={maturityPenaltyBase} onChange={(e) => setMaturityPenaltyBase(e.target.value)}>
+                  <option value="PER_OVERDUE_INSTALLMENT">Per Overdue Installment</option>
+                  <option value="TOTAL_REMAINING_BALANCE">Total Remaining Balance</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor="pol-mfreq" className="block text-xs font-semibold">Maturity Penalty Frequency</label>
+                <select id="pol-mfreq" className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5 text-xs" value={maturityPenaltyFrequency} onChange={(e) => setMaturityPenaltyFrequency(e.target.value)}>
+                  <option value="MONTHLY">Monthly (per billing period)</option>
+                  <option value="ONE_TIME">One-Time (post-maturity)</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor="pol-payoff" className="block text-xs font-semibold">Early Full Payoff Mode</label>
+                <select id="pol-payoff" className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5 text-xs" value={earlyPayoffMode} onChange={(e) => setEarlyPayoffMode(e.target.value)}>
+                  <option value="FULL_SCHEDULED_INTEREST">Full Scheduled Interest</option>
+                  <option value="PRORATED_UNEARNED_REBATE">Prorated Unearned Rebate</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor="pol-maxconc" className="block text-xs font-semibold">Max Active Loans / CBU Multiple</label>
+                <div className="mt-1 grid grid-cols-2 gap-1.5">
+                  <input id="pol-maxconc" aria-label="Max concurrent active loans" type="number" min="0" max="20" className="rounded border border-[#C9CFD7] px-2 py-1.5 font-mono text-xs" value={maxConcurrentActiveLoans} onChange={(e) => setMaxConcurrentActiveLoans(e.target.value)} />
+                  <input aria-label="Max loan to CBU multiple" type="number" step="0.5" min="0" max="50" className="rounded border border-[#C9CFD7] px-2 py-1.5 font-mono text-xs" value={maxLoanToCbuMultiple} onChange={(e) => setMaxLoanToCbuMultiple(e.target.value)} />
+                </div>
+              </div>
+              <div>
+                <label htmlFor="pol-uw" className="block text-xs font-semibold">Underwriting Gate Mode</label>
+                <select id="pol-uw" className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5 text-xs" value={underwritingGateMode} onChange={(e) => setUnderwritingGateMode(e.target.value)}>
+                  <option value="WARN">Warn (Advisory)</option>
+                  <option value="HARD_BLOCK">Hard Block</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor="pol-savhold" className="block text-xs font-semibold">Savings Retention Hold Mode</label>
+                <select id="pol-savhold" className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5 text-xs" value={savingsRetentionHoldMode} onChange={(e) => setSavingsRetentionHoldMode(e.target.value)}>
+                  <option value="WITHDRAWABLE_ANYTIME">Withdrawable Anytime</option>
+                  <option value="HOLD_UNTIL_LOAN_PAID_OFF">Hold Until Loan Paid Off</option>
+                </select>
+              </div>
+              <div className="sm:col-span-2 lg:col-span-4 flex flex-wrap items-center gap-4 rounded border border-[#E2E5E9] bg-[#FAFBF9] px-3 py-2 text-xs">
+                <span className="font-semibold text-[#1E3A5F]">Allowed Restructure Arrears Modes:</span>
+                <label className="flex items-center gap-1.5"><input type="checkbox" checked={allowCashFirstOnly} onChange={(e) => setAllowCashFirstOnly(e.target.checked)} /> Cash First Only</label>
+                <label className="flex items-center gap-1.5"><input type="checkbox" checked={allowDualWaiver} onChange={(e) => setAllowDualWaiver(e.target.checked)} /> Dual-Control Waiver</label>
+                <label className="flex items-center gap-1.5"><input type="checkbox" checked={allowCapitalize} onChange={(e) => setAllowCapitalize(e.target.checked)} /> Capitalize into Restructured Principal</label>
+              </div>
             </>
           ) : null}
 
@@ -380,15 +565,29 @@ export function PolicyDashboardPage({ onboardingState }: { onboardingState?: str
                 <label htmlFor="pol-msem" className="block text-xs font-semibold">Minimum Seminars / Year</label>
                 <input id="pol-msem" type="number" min="0" className="mt-1 w-full rounded border border-[#C9CFD7] px-3 py-1.5 font-mono text-sm" value={minSeminars} onChange={(e) => setMinSeminars(e.target.value)} />
               </div>
-              <label className="flex items-center gap-2 pt-5 text-xs font-medium">
-                <input type="checkbox" checked={requireActiveMembership} onChange={(e) => setRequireActiveMembership(e.target.checked)} />
-                Require Active Membership Status
-              </label>
+              <div className="space-y-1.5 pt-2 text-xs sm:col-span-2 lg:col-span-4">
+                <label className="flex items-center gap-2 font-medium">
+                  <input type="checkbox" checked={requireActiveMembership} onChange={(e) => setRequireActiveMembership(e.target.checked)} />
+                  Require Active Membership Status
+                </label>
+                <label className="flex items-center gap-2 font-medium">
+                  <input type="checkbox" checked={regularMembersOnly} onChange={(e) => setRegularMembersOnly(e.target.checked)} />
+                  Regular Members Only (Associate members flagged for advisory review)
+                </label>
+                <label className="flex items-center gap-2 font-medium">
+                  <input type="checkbox" checked={requireGaAttendance} onChange={(e) => setRequireGaAttendance(e.target.checked)} />
+                  Require Current-Year General Assembly Attendance (evaluated from Member Activities)
+                </label>
+              </div>
             </>
           ) : null}
 
           {tab === 'OPERATING_TOGGLES' ? (
-            <div className="space-y-2 pt-2 text-xs sm:col-span-2 lg:col-span-4">
+            <div className="space-y-3 pt-2 text-xs sm:col-span-2 lg:col-span-4">
+              <div className="max-w-xs">
+                <label htmlFor="pol-arcap" className="block text-xs font-semibold">Max Member Trade AR Limit (PHP; 0 = unlimited)</label>
+                <input id="pol-arcap" type="number" step="100" min="0" className="mt-1 w-full rounded border border-[#C9CFD7] px-3 py-1.5 font-mono text-sm" value={maxMemberTradeArLimit} onChange={(e) => setMaxMemberTradeArLimit(e.target.value)} />
+              </div>
               <label className="flex items-center gap-2 font-medium">
                 <input type="checkbox" checked={stageAsDraft} onChange={(e) => setStageAsDraft(e.target.checked)} />
                 Stage operational journals as Draft (require Bookkeeper posting before GL finality)
@@ -496,15 +695,28 @@ export function PolicyDashboardPage({ onboardingState }: { onboardingState?: str
                     <td className="px-3 py-2"><StatusBadge status={p.status} /></td>
                     <td className="px-3 py-2 text-right whitespace-nowrap">
                       {p.status === 'PENDING_APPROVAL' ? (
-                        <button
-                          type="button"
-                          disabled={approveMutation.isPending}
-                          onClick={() => approveMutation.mutate(p.id)}
-                          className="inline-flex items-center gap-1 rounded bg-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
-                        >
-                          <CheckCircle2 className="h-3 w-3" />
-                          Approve (2nd Sign-Off)
-                        </button>
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={approveMutation.isPending}
+                            onClick={() => approveMutation.mutate(p.id)}
+                            className="inline-flex items-center gap-1 rounded bg-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+                          >
+                            <CheckCircle2 className="h-3 w-3" />
+                            Approve
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRejectTarget(p);
+                              setRejectReason('');
+                            }}
+                            className="inline-flex items-center gap-1 rounded border border-rose-700 px-2 py-1 text-[11px] font-semibold text-rose-800 hover:bg-rose-50"
+                          >
+                            <XCircle className="h-3 w-3" />
+                            Reject
+                          </button>
+                        </div>
                       ) : p.status === 'SUPERSEDED' ? (
                         <button
                           type="button"
@@ -519,7 +731,7 @@ export function PolicyDashboardPage({ onboardingState }: { onboardingState?: str
                           Rollback
                         </button>
                       ) : (
-                        <span className="text-[#596375]">Current</span>
+                        <span className="text-[#596375]">{p.status === 'ACTIVE' ? 'Current' : 'Closed'}</span>
                       )}
                     </td>
                   </tr>
@@ -529,6 +741,31 @@ export function PolicyDashboardPage({ onboardingState }: { onboardingState?: str
           </div>
         )}
       </section>
+
+      <ModalDialog
+        open={Boolean(rejectTarget)}
+        title={rejectTarget ? `Reject Policy Draft — v${rejectTarget.versionNo} (${rejectTarget.policyKey})` : 'Reject Policy'}
+        subtitle="Cancels this pending policy draft without altering active cooperative rules."
+        onClose={() => setRejectTarget(null)}
+      >
+        <div className="space-y-3 text-xs">
+          <div>
+            <label htmlFor="rej-reason" className="block font-semibold">Reason for Rejection / Cancellation</label>
+            <input id="rej-reason" placeholder="e.g. Superseded by revised Board memo" className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5" value={rejectReason} onChange={(e) => setRejectReason(e.target.value)} />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setRejectTarget(null)} className="rounded border border-[#C9CFD7] px-3.5 py-1.5 font-semibold text-[#596375]">Cancel</button>
+            <button
+              type="button"
+              disabled={rejectMutation.isPending}
+              onClick={() => rejectMutation.mutate()}
+              className="rounded bg-rose-700 px-4 py-1.5 font-semibold text-white hover:bg-rose-800 disabled:opacity-50"
+            >
+              {rejectMutation.isPending ? 'Rejecting...' : 'Confirm Reject'}
+            </button>
+          </div>
+        </div>
+      </ModalDialog>
 
       <ModalDialog
         open={Boolean(rollbackTarget)}

@@ -36,6 +36,7 @@ public sealed class CapitalDepositsService(
         var actor = actorContext.RequireRole(CooperativeRoles.Cashier, CooperativeRoles.Bookkeeper, CooperativeRoles.BranchHead, CooperativeRoles.SystemAdmin);
         await tenancyService.RequireLiveOrPilotAllowedAsync(allowPilot: false, cancellationToken);
         var normalizedType = NormalizeAccountType(accountType);
+        await tenancyService.RequireModuleEnabledAsync(normalizedType == CapitalAccountTypes.Cbu ? "CbuShareCapital" : "Savings", cancellationToken);
         var amt = Money.Php(amount).Amount;
         if (amt <= 0m)
         {
@@ -116,6 +117,7 @@ public sealed class CapitalDepositsService(
         var actor = actorContext.RequireRole(CooperativeRoles.Cashier, CooperativeRoles.Bookkeeper, CooperativeRoles.BranchHead, CooperativeRoles.SystemAdmin);
         await tenancyService.RequireLiveOrPilotAllowedAsync(allowPilot: false, cancellationToken);
         var normalizedType = NormalizeAccountType(accountType);
+        await tenancyService.RequireModuleEnabledAsync(normalizedType == CapitalAccountTypes.Cbu ? "CbuShareCapital" : "Savings", cancellationToken);
         var amt = Money.Php(amount).Amount;
         if (amt <= 0m)
         {
@@ -608,6 +610,39 @@ public sealed class CapitalDepositsService(
         return new CapitalLedgerEntryDto(
             id, refNo, accountId, memberId, accountType, businessDate, entryType,
             amount, runningBalance, orCvRef?.Trim(), sourceModule, sourceEventId, journalEntryId, now);
+    }
+
+    public async Task<CapitalDashboardStatsDto> GetDashboardStatsAsync(CancellationToken cancellationToken)
+    {
+        actorContext.RequireRole(
+            CooperativeRoles.Cashier, CooperativeRoles.Bookkeeper, CooperativeRoles.BranchHead,
+            CooperativeRoles.AuditOversight, CooperativeRoles.SystemAdmin);
+        await unitOfWork.OpenAsync(cancellationToken);
+
+        decimal totalCbu, totalSavings;
+        await using (var cmd = unitOfWork.Connection.CreateCommand())
+        {
+            cmd.Transaction = unitOfWork.CurrentTransaction;
+            cmd.CommandText = """
+                SELECT COALESCE(SUM(current_balance) FILTER (WHERE account_type = 'CBU'), 0),
+                       COALESCE(SUM(current_balance) FILTER (WHERE account_type = 'SAVINGS'), 0)
+                FROM capital.capital_accounts;
+                """;
+            await using var r = await cmd.ExecuteReaderAsync(cancellationToken);
+            await r.ReadAsync(cancellationToken);
+            totalCbu = r.GetDecimal(0);
+            totalSavings = r.GetDecimal(1);
+        }
+
+        int pendingWithdrawals;
+        await using (var wCmd = unitOfWork.Connection.CreateCommand())
+        {
+            wCmd.Transaction = unitOfWork.CurrentTransaction;
+            wCmd.CommandText = "SELECT COUNT(*) FROM capital.withdrawal_requests WHERE status = 'PENDING_APPROVAL';";
+            pendingWithdrawals = Convert.ToInt32(await wCmd.ExecuteScalarAsync(cancellationToken));
+        }
+
+        return new CapitalDashboardStatsDto(totalCbu, totalSavings, pendingWithdrawals);
     }
 
     private static string NormalizeAccountType(string accountType)

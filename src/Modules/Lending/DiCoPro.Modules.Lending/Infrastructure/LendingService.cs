@@ -34,6 +34,7 @@ public sealed class LendingService(
     {
         var actor = actorContext.RequireRole(CooperativeRoles.LoanOfficer, CooperativeRoles.BranchHead, CooperativeRoles.Bookkeeper, CooperativeRoles.SystemAdmin);
         await tenancyService.RequireLiveOrPilotAllowedAsync(allowPilot: false, cancellationToken);
+        await tenancyService.RequireModuleEnabledAsync("Lending", cancellationToken);
         if (string.IsNullOrWhiteSpace(command.Purpose))
         {
             throw new DomainRuleException("LOAN_PURPOSE_REQUIRED", "Loan purpose is required.");
@@ -588,8 +589,46 @@ public sealed class LendingService(
 
     public async Task<IReadOnlyList<LoanDto>> ListLoansAsync(Guid? memberId, string? status, CancellationToken cancellationToken)
     {
+        var (items, _) = await ListLoansPagedAsync(memberId, status, search: null, page: 1, pageSize: 200, cancellationToken);
+        return items;
+    }
+
+    public async Task<(IReadOnlyList<LoanDto> Items, int TotalCount)> ListLoansPagedAsync(
+        Guid? memberId,
+        string? status,
+        string? search,
+        int page,
+        int pageSize,
+        CancellationToken cancellationToken)
+    {
         actorContext.RequireAuthenticated();
         await unitOfWork.OpenAsync(cancellationToken);
+
+        var safePage = Math.Max(1, page);
+        var safeSize = Math.Clamp(pageSize, 1, 1000);
+        var offset = (safePage - 1) * safeSize;
+        var st = string.IsNullOrWhiteSpace(status) ? null : status.Trim().ToUpperInvariant();
+        var s = string.IsNullOrWhiteSpace(search) ? null : search.Trim();
+        var likeVal = s is null ? null : $"%{s}%";
+
+        int totalCount;
+        await using (var countCmd = unitOfWork.Connection.CreateCommand())
+        {
+            countCmd.Transaction = unitOfWork.CurrentTransaction;
+            countCmd.CommandText = """
+                SELECT COUNT(*)
+                FROM lending.loans
+                WHERE (@mid IS NULL OR member_id = @mid)
+                  AND (@st IS NULL OR status = @st)
+                  AND (@search IS NULL OR loan_no ILIKE @like OR purpose ILIKE @like OR product_code ILIKE @like);
+                """;
+            countCmd.Parameters.Add(new NpgsqlParameter("mid", NpgsqlDbType.Uuid) { Value = (object?)memberId ?? DBNull.Value });
+            countCmd.Parameters.Add(new NpgsqlParameter("st", NpgsqlDbType.Text) { Value = (object?)st ?? DBNull.Value });
+            countCmd.Parameters.Add(new NpgsqlParameter("search", NpgsqlDbType.Text) { Value = (object?)s ?? DBNull.Value });
+            countCmd.Parameters.Add(new NpgsqlParameter("like", NpgsqlDbType.Text) { Value = (object?)likeVal ?? DBNull.Value });
+            totalCount = Convert.ToInt32(await countCmd.ExecuteScalarAsync(cancellationToken));
+        }
+
         await using var cmd = unitOfWork.Connection.CreateCommand();
         cmd.Transaction = unitOfWork.CurrentTransaction;
         cmd.CommandText = """
@@ -600,12 +639,16 @@ public sealed class LendingService(
             FROM lending.loans
             WHERE (@mid IS NULL OR member_id = @mid)
               AND (@st IS NULL OR status = @st)
+              AND (@search IS NULL OR loan_no ILIKE @like OR purpose ILIKE @like OR product_code ILIKE @like)
             ORDER BY created_at_utc DESC
-            LIMIT 200;
+            LIMIT @lim OFFSET @off;
             """;
         cmd.Parameters.Add(new NpgsqlParameter("mid", NpgsqlDbType.Uuid) { Value = (object?)memberId ?? DBNull.Value });
-        var st = string.IsNullOrWhiteSpace(status) ? null : status.Trim().ToUpperInvariant();
         cmd.Parameters.Add(new NpgsqlParameter("st", NpgsqlDbType.Text) { Value = (object?)st ?? DBNull.Value });
+        cmd.Parameters.Add(new NpgsqlParameter("search", NpgsqlDbType.Text) { Value = (object?)s ?? DBNull.Value });
+        cmd.Parameters.Add(new NpgsqlParameter("like", NpgsqlDbType.Text) { Value = (object?)likeVal ?? DBNull.Value });
+        cmd.Parameters.AddWithValue("lim", safeSize);
+        cmd.Parameters.AddWithValue("off", offset);
 
         var list = new List<LoanDto>();
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
@@ -614,7 +657,69 @@ public sealed class LendingService(
             list.Add(ReadLoan(reader));
         }
 
-        return list;
+        return (list, totalCount);
+    }
+
+    public async Task<LoanDashboardStatsDto> GetDashboardStatsAsync(DateOnly asOfDate, CancellationToken cancellationToken)
+    {
+        actorContext.RequireRole(
+            CooperativeRoles.LoanOfficer, CooperativeRoles.Cashier, CooperativeRoles.Bookkeeper,
+            CooperativeRoles.BranchHead, CooperativeRoles.AuditOversight, CooperativeRoles.SystemAdmin);
+        await unitOfWork.OpenAsync(cancellationToken);
+
+        int activeCount, appliedCount, approvedCount;
+        decimal activePrincipal;
+        await using (var cmd = unitOfWork.Connection.CreateCommand())
+        {
+            cmd.Transaction = unitOfWork.CurrentTransaction;
+            cmd.CommandText = """
+                SELECT COUNT(*) FILTER (WHERE status IN ('ACTIVE', 'PAST_DUE', 'RESTRUCTURED')),
+                       COALESCE(SUM(remaining_principal) FILTER (WHERE status IN ('ACTIVE', 'PAST_DUE', 'RESTRUCTURED')), 0),
+                       COUNT(*) FILTER (WHERE status = 'APPLIED'),
+                       COUNT(*) FILTER (WHERE status = 'APPROVED')
+                FROM lending.loans;
+                """;
+            await using var r = await cmd.ExecuteReaderAsync(cancellationToken);
+            await r.ReadAsync(cancellationToken);
+            activeCount = r.GetInt32(0);
+            activePrincipal = r.GetDecimal(1);
+            appliedCount = r.GetInt32(2);
+            approvedCount = r.GetInt32(3);
+        }
+
+        int pastDueCount;
+        decimal pastDueTotal;
+        await using (var pdCmd = unitOfWork.Connection.CreateCommand())
+        {
+            pdCmd.Transaction = unitOfWork.CurrentTransaction;
+            pdCmd.CommandText = """
+                SELECT COUNT(*),
+                       COALESCE(SUM((i.principal_due - i.principal_paid) + (i.interest_due - i.interest_paid) + (i.penalty_assessed - i.penalty_paid)), 0)
+                FROM lending.loan_installments i
+                INNER JOIN lending.loans l ON l.id = i.loan_id
+                WHERE l.status IN ('ACTIVE', 'PAST_DUE', 'RESTRUCTURED')
+                  AND i.is_superseded = FALSE
+                  AND i.due_date < @asof
+                  AND ((i.principal_due - i.principal_paid) + (i.interest_due - i.interest_paid) + (i.penalty_assessed - i.penalty_paid)) > 0;
+                """;
+            pdCmd.Parameters.AddWithValue("asof", asOfDate);
+            await using var r = await pdCmd.ExecuteReaderAsync(cancellationToken);
+            await r.ReadAsync(cancellationToken);
+            pastDueCount = r.GetInt32(0);
+            pastDueTotal = r.GetDecimal(1);
+        }
+
+        int pendingPenalties;
+        await using (var penCmd = unitOfWork.Connection.CreateCommand())
+        {
+            penCmd.Transaction = unitOfWork.CurrentTransaction;
+            penCmd.CommandText = "SELECT COUNT(*) FROM lending.loan_penalty_reviews WHERE status = 'SUGGESTED';";
+            pendingPenalties = Convert.ToInt32(await penCmd.ExecuteScalarAsync(cancellationToken));
+        }
+
+        return new LoanDashboardStatsDto(
+            activeCount, activePrincipal, appliedCount, approvedCount,
+            pastDueCount, pastDueTotal, pendingPenalties);
     }
 
     public async Task<IReadOnlyList<LoanInstallmentDto>> GetLoanScheduleAsync(Guid loanId, bool includeSuperseded, CancellationToken cancellationToken)

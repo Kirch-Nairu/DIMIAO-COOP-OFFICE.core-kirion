@@ -5,19 +5,24 @@ using DiCoPro.BuildingBlocks;
 using DiCoPro.Host.Infrastructure;
 using DiCoPro.Host.Operations;
 using DiCoPro.Modules.AccountingGl;
+using DiCoPro.Modules.AccountingGl.Contracts;
 using DiCoPro.Modules.AuditPrivacy;
 using DiCoPro.Modules.AuditPrivacy.Contracts;
 using DiCoPro.Modules.CapitalDeposits;
 using DiCoPro.Modules.CapitalDeposits.Contracts;
 using DiCoPro.Modules.CommercialPatronage;
+using DiCoPro.Modules.CommercialPatronage.Contracts;
 using DiCoPro.Modules.Documents;
 using DiCoPro.Modules.Lending;
 using DiCoPro.Modules.Lending.Contracts;
 using DiCoPro.Modules.Membership;
 using DiCoPro.Modules.Membership.Contracts;
 using DiCoPro.Modules.PlatformTenancy;
+using DiCoPro.Modules.PlatformTenancy.Contracts;
 using DiCoPro.Modules.PolicyRules;
+using DiCoPro.Modules.PolicyRules.Contracts;
 using DiCoPro.Modules.Treasury;
+using DiCoPro.Modules.Treasury.Contracts;
 using Npgsql;
 
 // Load local .env file (e.g. C:\DiCoProMPC\.env under Windows Service) without overriding OS env vars
@@ -232,17 +237,63 @@ foreach (var installer in moduleInstallers.OrderBy(m => m.MigrationOrder))
 }
 
 // Server-authoritative MIGS evaluation combining Membership seminars, Capital CBU, and Lending delinquency
-api.MapGet("/members/{id:guid}/migs-advisory", async (
+// Both /migs-advisory and legacy /migs ignore caller-supplied query params so MIGS cannot be spoofed.
+async Task<IResult> EvaluateServerAuthoritativeMigsAsync(
     Guid id,
     IMembershipService membershipSvc,
     ICapitalDepositsService capitalSvc,
     ILendingService lendingSvc,
     IBusinessClock clock,
-    CancellationToken ct) =>
+    CancellationToken ct)
 {
     var cbu = await capitalSvc.GetMemberBalanceAsync(id, CapitalAccountTypes.Cbu, ct);
     var maxDpd = await lendingSvc.GetMemberMaxPastDueDaysAsync(id, clock.BusinessDate, ct);
     return Results.Ok(await membershipSvc.EvaluateMigsAdvisoryAsync(id, cbu, maxDpd, ct));
+}
+
+api.MapGet("/members/{id:guid}/migs-advisory", EvaluateServerAuthoritativeMigsAsync);
+api.MapGet("/members/{id:guid}/migs", EvaluateServerAuthoritativeMigsAsync);
+
+// Server-side SQL aggregate dashboard summary (never relies on truncated 200-row client lists)
+api.MapGet("/dashboard/summary", async (
+    IActorContext actorContext,
+    IBusinessClock clock,
+    IMembershipService membershipSvc,
+    ITreasuryService treasurySvc,
+    ICapitalDepositsService capitalSvc,
+    ILendingService lendingSvc,
+    ICommercialPatronageService commercialSvc,
+    IPolicyRulesService policySvc,
+    ISubledgerParityReportService paritySvc,
+    CancellationToken ct) =>
+{
+    var actor = actorContext.RequireAuthenticated();
+    var canViewFinance = actor.IsInRole(CooperativeRoles.Bookkeeper, CooperativeRoles.BranchHead, CooperativeRoles.AuditOversight, CooperativeRoles.SystemAdmin);
+    var canViewTreasury = actor.IsInRole(CooperativeRoles.Cashier, CooperativeRoles.Bookkeeper, CooperativeRoles.BranchHead, CooperativeRoles.AuditOversight, CooperativeRoles.SystemAdmin);
+    var canViewCapital = actor.IsInRole(CooperativeRoles.Cashier, CooperativeRoles.Bookkeeper, CooperativeRoles.BranchHead, CooperativeRoles.AuditOversight, CooperativeRoles.SystemAdmin);
+    var canViewLending = actor.IsInRole(CooperativeRoles.LoanOfficer, CooperativeRoles.Cashier, CooperativeRoles.Bookkeeper, CooperativeRoles.BranchHead, CooperativeRoles.AuditOversight, CooperativeRoles.SystemAdmin);
+    var canViewCommercial = actor.IsInRole(CooperativeRoles.SalesClerk, CooperativeRoles.Cashier, CooperativeRoles.Bookkeeper, CooperativeRoles.BranchHead, CooperativeRoles.AuditOversight, CooperativeRoles.SystemAdmin);
+    var canViewPolicies = actor.IsInRole(CooperativeRoles.BranchHead, CooperativeRoles.Bookkeeper, CooperativeRoles.AuditOversight, CooperativeRoles.SystemAdmin);
+
+    var members = await membershipSvc.GetDashboardStatsAsync(ct);
+    var treasury = canViewTreasury ? await treasurySvc.GetDashboardStatsAsync(ct) : null;
+    var capital = canViewCapital ? await capitalSvc.GetDashboardStatsAsync(ct) : null;
+    var lending = canViewLending ? await lendingSvc.GetDashboardStatsAsync(clock.BusinessDate, ct) : null;
+    var commercial = canViewCommercial ? await commercialSvc.GetDashboardStatsAsync(ct) : null;
+    var pendingPolicies = canViewPolicies ? await policySvc.CountPendingPoliciesAsync(ct) : (int?)null;
+    var parity = canViewFinance ? await paritySvc.GetFullParityReportAsync(ct) : null;
+
+    return Results.Ok(new
+    {
+        businessDate = clock.BusinessDate.ToString("yyyy-MM-dd"),
+        members,
+        treasury,
+        capital,
+        lending,
+        commercial,
+        pendingPolicies,
+        parity
+    });
 });
 
 var migrationGroup = api.MapGroup("/migration");

@@ -30,8 +30,16 @@ public sealed class LendingModuleInstaller : IModuleInstaller
     {
         var group = endpoints.MapGroup("/loans");
 
-        group.MapGet("", async (Guid? memberId, string? status, LendingService svc, CancellationToken ct) =>
-            Results.Ok(await svc.ListLoansAsync(memberId, status, ct)));
+        group.MapGet("", async (HttpContext http, Guid? memberId, string? status, string? search, int? page, int? pageSize, LendingService svc, CancellationToken ct) =>
+        {
+            var resolvedPage = Math.Max(1, page ?? 1);
+            var resolvedSize = Math.Clamp(pageSize ?? 200, 1, 1000);
+            var (items, totalCount) = await svc.ListLoansPagedAsync(memberId, status, search, resolvedPage, resolvedSize, ct);
+            http.Response.Headers["X-Total-Count"] = totalCount.ToString();
+            http.Response.Headers["X-Page"] = resolvedPage.ToString();
+            http.Response.Headers["X-Page-Size"] = resolvedSize.ToString();
+            return Results.Ok(items);
+        });
 
         group.MapGet("/{id:guid}", async (Guid id, LendingService svc, CancellationToken ct) =>
             Results.Ok(await svc.GetLoanByIdAsync(id, ct)));

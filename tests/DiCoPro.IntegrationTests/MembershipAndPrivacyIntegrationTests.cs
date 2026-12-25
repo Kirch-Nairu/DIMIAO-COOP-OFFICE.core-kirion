@@ -100,11 +100,12 @@ public sealed class MembershipAndPrivacyIntegrationTests(DisposablePostgresFixtu
         Assert.NotNull(piiLogs);
         Assert.Contains(piiLogs, l => l.MemberId == created.Id && l.AccessScope == "MEMBER_PROFILE_UNMASKED");
 
-        // 5. Configurable MIGS evaluation: fails without seminar/CBU, passes after recording seminar + adequate CBU
-        var migsBefore = await bhClient.GetFromJsonAsync<MigsAdvisoryDto>($"/api/v1/members/{created.Id}/migs?paidUpCbu=200&maxPastDueDays=0");
+        // 5. Server-authoritative MIGS evaluation: ignores caller-supplied query params (no spoofing), fails without real CBU/seminar
+        var migsBefore = await bhClient.GetFromJsonAsync<MigsAdvisoryDto>($"/api/v1/members/{created.Id}/migs?paidUpCbu=99999&maxPastDueDays=0");
         Assert.NotNull(migsBefore);
         Assert.False(migsBefore.IsGoodStanding);
-        Assert.Equal(2, migsBefore.Findings.Count); // CBU below 500 + 0 seminars
+        Assert.Equal(0m, migsBefore.EvaluatedCbuBalance);
+        Assert.Equal(2, migsBefore.Findings.Count); // Real CBU (0) below 1200 + 0 seminars
 
         var semResp = await bhClient.PostAsJsonAsync($"/api/v1/members/{created.Id}/seminars", new
         {
@@ -115,9 +116,12 @@ public sealed class MembershipAndPrivacyIntegrationTests(DisposablePostgresFixtu
         });
         Assert.Equal(HttpStatusCode.Created, semResp.StatusCode);
 
-        var migsAfter = await bhClient.GetFromJsonAsync<MigsAdvisoryDto>($"/api/v1/members/{created.Id}/migs?paidUpCbu=1500&maxPastDueDays=0");
-        Assert.NotNull(migsAfter);
-        Assert.True(migsAfter.IsGoodStanding);
-        Assert.Equal("MIGS_GOOD_STANDING", migsAfter.StatusLabel);
+        // After seminar, still fails CBU requirement because server checks real ledger balance (0.00), not spoofed query param
+        var migsAfterSeminar = await bhClient.GetFromJsonAsync<MigsAdvisoryDto>($"/api/v1/members/{created.Id}/migs?paidUpCbu=1500&maxPastDueDays=0");
+        Assert.NotNull(migsAfterSeminar);
+        Assert.Equal(1, migsAfterSeminar.SeminarsAttendedCurrentYear);
+        Assert.Equal(0m, migsAfterSeminar.EvaluatedCbuBalance);
+        Assert.False(migsAfterSeminar.IsGoodStanding);
+        Assert.Single(migsAfterSeminar.Findings);
     }
 }

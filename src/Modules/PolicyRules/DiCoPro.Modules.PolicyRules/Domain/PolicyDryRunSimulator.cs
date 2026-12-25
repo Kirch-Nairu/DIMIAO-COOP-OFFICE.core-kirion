@@ -69,6 +69,37 @@ public static class PolicyDryRunSimulator
                 errors.Add("RestructureTermMonths must be between 1 and 120.");
             if (loan.MaxRestructures < 0 || loan.MaxRestructures > 10)
                 errors.Add("MaxRestructures must be between 0 and 10.");
+            if (loan.GracePeriodDays < 0 || loan.GracePeriodDays > 90)
+                errors.Add("GracePeriodDays must be between 0 and 90.");
+            if (!string.IsNullOrWhiteSpace(loan.MaturityPenaltyBase) &&
+                loan.MaturityPenaltyBase is not (MaturityPenaltyBases.PerOverdueInstallment or MaturityPenaltyBases.TotalRemainingBalance))
+                errors.Add("MaturityPenaltyBase must be PER_OVERDUE_INSTALLMENT or TOTAL_REMAINING_BALANCE.");
+            if (!string.IsNullOrWhiteSpace(loan.MaturityPenaltyFrequency) &&
+                loan.MaturityPenaltyFrequency is not (MaturityPenaltyFrequencies.Monthly or MaturityPenaltyFrequencies.OneTime))
+                errors.Add("MaturityPenaltyFrequency must be MONTHLY or ONE_TIME.");
+            if (!string.IsNullOrWhiteSpace(loan.EarlyPayoffMode) &&
+                loan.EarlyPayoffMode is not (EarlyPayoffModes.FullScheduledInterest or EarlyPayoffModes.ProratedUnearnedRebate))
+                errors.Add("EarlyPayoffMode must be FULL_SCHEDULED_INTEREST or PRORATED_UNEARNED_REBATE.");
+            if (loan.MaxConcurrentActiveLoans < 0 || loan.MaxConcurrentActiveLoans > 20)
+                errors.Add("MaxConcurrentActiveLoans must be between 0 (unlimited) and 20.");
+            if (loan.MaxLoanToCbuMultiple < 0m || loan.MaxLoanToCbuMultiple > 50m)
+                errors.Add("MaxLoanToCbuMultiple must be between 0 (unlimited) and 50.");
+            if (!string.IsNullOrWhiteSpace(loan.UnderwritingGateMode) &&
+                loan.UnderwritingGateMode is not (UnderwritingGateModes.Warn or UnderwritingGateModes.HardBlock))
+                errors.Add("UnderwritingGateMode must be WARN or HARD_BLOCK.");
+            if (!string.IsNullOrWhiteSpace(loan.SavingsRetentionHoldMode) &&
+                loan.SavingsRetentionHoldMode is not (SavingsRetentionHoldModes.WithdrawableAnytime or SavingsRetentionHoldModes.HoldUntilLoanPaidOff))
+                errors.Add("SavingsRetentionHoldMode must be WITHDRAWABLE_ANYTIME or HOLD_UNTIL_LOAN_PAID_OFF.");
+            if (loan.AllowedRestructureArrearsModes is { Count: > 0 })
+            {
+                foreach (var mode in loan.AllowedRestructureArrearsModes)
+                {
+                    if (mode is not (RestructureArrearsModes.CashFirstOnly or RestructureArrearsModes.DualWaiver or RestructureArrearsModes.Capitalize))
+                    {
+                        errors.Add($"Unsupported AllowedRestructureArrearsMode '{mode}'.");
+                    }
+                }
+            }
 
             var allocKeys = (loan.PaymentAllocationOrder ?? [])
                 .Select(k => k.Trim().ToUpperInvariant())
@@ -176,6 +207,105 @@ public static class PolicyDryRunSimulator
             catch (JsonException ex)
             {
                 return Invalid([$"Malformed PostingRule JSON: {ex.Message}"]);
+            }
+        }
+
+        if (policyDomain == PolicyDomains.ApprovalMatrix)
+        {
+            ApprovalMatrixPayload? matrix;
+            try
+            {
+                matrix = JsonSerializer.Deserialize<ApprovalMatrixPayload>(payloadJson, JsonOptions);
+            }
+            catch (JsonException ex)
+            {
+                return Invalid([$"Invalid ApprovalMatrix JSON: {ex.Message}"]);
+            }
+
+            if (matrix is null) return Invalid(["ApprovalMatrix payload could not be parsed."]);
+            if (matrix.HighValueDisbursementThreshold < 0m)
+                errors.Add("HighValueDisbursementThreshold cannot be negative.");
+            if (matrix.HighValueLoanThreshold < 0m)
+                errors.Add("HighValueLoanThreshold cannot be negative.");
+            if (errors.Count > 0) return Invalid(errors);
+        }
+
+        if (policyDomain == PolicyDomains.MigsRule)
+        {
+            MigsPolicyPayload? migs;
+            try
+            {
+                migs = JsonSerializer.Deserialize<MigsPolicyPayload>(payloadJson, JsonOptions);
+            }
+            catch (JsonException ex)
+            {
+                return Invalid([$"Invalid MigsRule JSON: {ex.Message}"]);
+            }
+
+            if (migs is null) return Invalid(["MigsRule payload could not be parsed."]);
+            if (migs.MinimumPaidUpCbu < 0m)
+                errors.Add("MinimumPaidUpCbu cannot be negative.");
+            if (migs.MaxAllowedPastDueDays < 0 || migs.MaxAllowedPastDueDays > 3650)
+                errors.Add("MaxAllowedPastDueDays must be between 0 and 3650.");
+            if (migs.MinimumSeminarsPerYear < 0 || migs.MinimumSeminarsPerYear > 50)
+                errors.Add("MinimumSeminarsPerYear must be between 0 and 50.");
+            if (errors.Count > 0) return Invalid(errors);
+        }
+
+        if (policyDomain == PolicyDomains.OperatingToggles)
+        {
+            OperatingTogglesPayload? toggles;
+            try
+            {
+                toggles = JsonSerializer.Deserialize<OperatingTogglesPayload>(payloadJson, JsonOptions);
+            }
+            catch (JsonException ex)
+            {
+                return Invalid([$"Invalid OperatingToggles JSON: {ex.Message}"]);
+            }
+
+            if (toggles is null) return Invalid(["OperatingToggles payload could not be parsed."]);
+            if (toggles.MaxMemberTradeArLimit < 0m)
+                errors.Add("MaxMemberTradeArLimit cannot be negative.");
+            if (errors.Count > 0) return Invalid(errors);
+        }
+
+        if (policyDomain == PolicyDomains.ControlledList)
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(payloadJson);
+                if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                {
+                    return Invalid(["ControlledList payload must be a JSON object mapping list keys to string arrays."]);
+                }
+
+                var hasKey = false;
+                foreach (var prop in doc.RootElement.EnumerateObject())
+                {
+                    hasKey = true;
+                    if (prop.Value.ValueKind != JsonValueKind.Array || prop.Value.GetArrayLength() == 0)
+                    {
+                        errors.Add($"ControlledList '{prop.Name}' must be a non-empty array of strings.");
+                        continue;
+                    }
+
+                    foreach (var elem in prop.Value.EnumerateArray())
+                    {
+                        if (elem.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(elem.GetString()))
+                        {
+                            errors.Add($"ControlledList '{prop.Name}' contains an empty or non-string entry.");
+                            break;
+                        }
+                    }
+                }
+
+                if (!hasKey) errors.Add("ControlledList payload must contain at least one taxonomy list.");
+                if (errors.Count > 0) return Invalid(errors);
+            }
+            catch (JsonException ex)
+            {
+                return Invalid([$"Malformed ControlledList JSON: {ex.Message}"]);
             }
         }
 

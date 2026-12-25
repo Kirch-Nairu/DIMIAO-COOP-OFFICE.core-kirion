@@ -31,6 +31,9 @@ public sealed class PolicyRulesModuleInstaller : IModuleInstaller
         group.MapGet("/", async (string? domain, PolicyRulesService svc, CancellationToken ct) =>
             Results.Ok(await svc.ListPoliciesAsync(domain, ct)));
 
+        group.MapGet("/controlled-lists", async (PolicyRulesService svc, CancellationToken ct) =>
+            Results.Ok(await svc.GetControlledListsAsync(ct)));
+
         group.MapPost("/seed-baseline", async (SeedBaselineRequest req, PolicyRulesService svc, CancellationToken ct) =>
             Results.Created("/api/v1/policies", await svc.SeedDiCoProBaselineAsync(req.BoardResolutionRef, ct)));
 
@@ -59,6 +62,9 @@ public sealed class PolicyRulesModuleInstaller : IModuleInstaller
         group.MapPost("/{id:guid}/approve", async (Guid id, PolicyRulesService svc, CancellationToken ct) =>
             Results.Ok(await svc.ApprovePolicyVersionAsync(id, ct)));
 
+        group.MapPost("/{id:guid}/reject", async (Guid id, RejectPolicyRequest? req, PolicyRulesService svc, CancellationToken ct) =>
+            Results.Ok(await svc.RejectPolicyVersionAsync(id, req?.Reason, ct)));
+
         group.MapPost("/{id:guid}/rollback", async (Guid id, RollbackPolicyRequest req, PolicyRulesService svc, CancellationToken ct) =>
         {
             var (version, dryRun) = await svc.RollbackToVersionAsync(id, req.EffectiveFrom, req.BoardResolutionRef, ct);
@@ -78,7 +84,7 @@ public sealed class PolicyRulesModuleInstaller : IModuleInstaller
                 tier TEXT NOT NULL CHECK (tier IN ('TIER_1_OPERATIONAL', 'TIER_2_FINANCIAL')),
                 version_no INT NOT NULL CHECK (version_no >= 1),
                 effective_from DATE NOT NULL,
-                status TEXT NOT NULL CHECK (status IN ('DRAFT', 'PENDING_APPROVAL', 'ACTIVE', 'SUPERSEDED')),
+                status TEXT NOT NULL CHECK (status IN ('DRAFT', 'PENDING_APPROVAL', 'ACTIVE', 'SUPERSEDED', 'REJECTED')),
                 board_resolution_ref TEXT NULL,
                 prepared_by_user_id UUID NOT NULL,
                 approved_by_user_id UUID NULL,
@@ -101,6 +107,9 @@ public sealed class PolicyRulesModuleInstaller : IModuleInstaller
                 )
             );
 
+            ALTER TABLE policy.policy_versions DROP CONSTRAINT IF EXISTS policy_versions_status_check;
+            ALTER TABLE policy.policy_versions ADD CONSTRAINT policy_versions_status_check CHECK (status IN ('DRAFT', 'PENDING_APPROVAL', 'ACTIVE', 'SUPERSEDED', 'REJECTED'));
+
             CREATE INDEX IF NOT EXISTS ix_policy_active_lookup
                 ON policy.policy_versions (policy_domain, policy_key, status, effective_from DESC);
 
@@ -117,5 +126,6 @@ public sealed class PolicyRulesModuleInstaller : IModuleInstaller
     public sealed record SeedBaselineRequest(string BoardResolutionRef);
     public sealed record SimulatePolicyRequest(string PolicyDomain, JsonElement Payload);
     public sealed record CreatePolicyVersionRequest(string PolicyDomain, string PolicyKey, DateOnly EffectiveFrom, string? BoardResolutionRef, JsonElement Payload);
+    public sealed record RejectPolicyRequest(string? Reason);
     public sealed record RollbackPolicyRequest(DateOnly EffectiveFrom, string BoardResolutionRef);
 }

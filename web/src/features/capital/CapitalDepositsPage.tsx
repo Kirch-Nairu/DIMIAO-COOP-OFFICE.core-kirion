@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowDownCircle, ArrowUpCircle, CheckCircle2, Wallet } from 'lucide-react';
 import { apiRequest, createIdempotencyKey, formatPhp, getManilaBusinessDate } from '../../shared/apiClient';
-import { EmptyState, NoticeBanner, StatusBadge } from '../../shared/components';
+import { EmptyState, MemberAutocomplete, NoticeBanner, StatusBadge } from '../../shared/components';
 import { formatStatusLabel } from '../../shared/coopLabels';
 
 interface MemberSummary {
@@ -52,6 +52,7 @@ interface WithdrawalRequest {
 export function CapitalDepositsPage() {
   const qc = useQueryClient();
   const [memberId, setMemberId] = useState('');
+  const [selectedMemberLabel, setSelectedMemberLabel] = useState('');
   const [activeTab, setActiveTab] = useState<'deposit' | 'withdrawal'>('deposit');
 
   // Shared transaction inputs
@@ -212,23 +213,18 @@ export function CapitalDepositsPage() {
             <label htmlFor="cap-member" className="block text-xs font-semibold text-[#20252B]">
               Select Cooperative Member
             </label>
-            <select
+            <MemberAutocomplete
               id="cap-member"
-              className="mt-1 w-full rounded border border-[#C9CFD7] px-3 py-2 text-sm"
               value={memberId}
-              onChange={(e) => {
-                setMemberId(e.target.value);
+              selectedLabel={selectedMemberLabel}
+              placeholder="Search member code or name..."
+              onSelect={(m) => {
+                setMemberId(m?.id ?? '');
+                setSelectedMemberLabel(m ? `${m.memberCode} — ${m.fullName}` : '');
                 setDepositIdemKey(createIdempotencyKey());
                 setWithdrawIdemKey(createIdempotencyKey());
               }}
-            >
-              <option value="">Choose a member...</option>
-              {(membersQuery.data ?? []).map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.memberCode} — {m.fullName}
-                </option>
-              ))}
-            </select>
+            />
           </div>
 
           <div className="rounded-md border border-[#E2E5E9] bg-[#FAFBF9] px-4 py-3">
@@ -393,7 +389,7 @@ export function CapitalDepositsPage() {
           <div className="flex items-center gap-2">
             <Wallet className="h-4 w-4 text-[#1E3A5F]" />
             <h3 className="text-sm font-bold text-[#1E3A5F]">
-              Member Capital &amp; Savings Ledger — {memberById.get(memberId)?.memberCode} ({memberById.get(memberId)?.fullName})
+              Member Capital &amp; Savings Ledger — {selectedMemberLabel || (memberById.get(memberId) ? `${memberById.get(memberId)!.memberCode} (${memberById.get(memberId)!.fullName})` : memberId.slice(0, 8))}
             </h3>
           </div>
           {(memberLedgerQuery.data ?? []).length === 0 ? (

@@ -49,6 +49,38 @@ export async function apiRequest<T>(
   return (await response.json()) as T;
 }
 
+export interface PagedResponse<T> {
+  items: T[];
+  totalCount: number;
+  page: number;
+  pageSize: number;
+}
+
+export async function apiRequestPaged<T>(path: string, options?: RequestInit): Promise<PagedResponse<T>> {
+  const headers = new Headers(options?.headers);
+  const response = await fetch(path, {
+    ...options,
+    headers,
+    credentials: 'include',
+  });
+
+  if (!response.ok) {
+    let payload: ApiErrorPayload = { error: 'REQUEST_FAILED', message: `HTTP ${response.status}` };
+    try {
+      payload = (await response.json()) as ApiErrorPayload;
+    } catch {
+      // keep fallback payload
+    }
+    throw new ApiClientError(response.status, payload.error, payload.message);
+  }
+
+  const items = (await response.json()) as T[];
+  const totalCount = Number(response.headers.get('X-Total-Count') ?? items.length);
+  const page = Number(response.headers.get('X-Page') ?? 1);
+  const pageSize = Number(response.headers.get('X-Page-Size') ?? (items.length || 25));
+  return { items, totalCount, page, pageSize };
+}
+
 export function formatPhp(amount: number): string {
   return new Intl.NumberFormat('en-PH', {
     style: 'currency',

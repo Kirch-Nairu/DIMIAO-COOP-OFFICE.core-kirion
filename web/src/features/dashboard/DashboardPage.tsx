@@ -15,7 +15,7 @@ import {
   Users,
 } from 'lucide-react';
 import { apiRequest, formatPhp } from '../../shared/apiClient';
-import { EmptyState, StatusBadge } from '../../shared/components';
+import { EmptyState, NoticeBanner, StatusBadge } from '../../shared/components';
 import { formatRoleLabel, hasRole, ROLES } from '../../shared/coopLabels';
 
 interface OfficeProfile {
@@ -25,69 +25,54 @@ interface OfficeProfile {
   onboardingState: string;
 }
 
-interface MemberSummary {
-  id: string;
-  membershipType: string;
-  membershipStatus: string;
-  ncfrsRegistered: boolean;
-  isCoconutFarmer: boolean;
-  isRiceFarmer: boolean;
-}
-
-interface CashBankAccount {
-  id: string;
-  accountCode: string;
-  accountName: string;
-  accountKind: string;
-  currentBalance: number;
-}
-
-interface LoanSummary {
-  id: string;
-  status: string;
-  remainingPrincipal: number;
-}
-
-interface PastDueItem {
-  loanId: string;
-  totalOverdueAmount: number;
-}
-
-interface PenaltyReviewItem {
-  id: string;
-  status: string;
-}
-
-interface WithdrawalRequest {
-  id: string;
-  status: string;
-}
-
-interface PolicyVersion {
-  id: string;
-  status: string;
-}
-
-interface InvoiceSummary {
-  id: string;
-  paymentStatus: string;
-  balanceDue: number;
-}
-
-interface ParityCheck {
-  checkName: string;
-  systemAccountRole: string;
-  subledgerBalance: number;
-  glBalance: number;
-  variance: number;
-  isReconciled: boolean;
-}
-
-interface FullParityReport {
-  trialBalanceBalanced: boolean;
-  trialBalanceDifference: number;
-  allSubledgersReconciled: boolean;
-  checks: ParityCheck[];
+interface DashboardSummary {
+  businessDate: string;
+  members: {
+    totalMembers: number;
+    activeMembers: number;
+    regularMembers: number;
+    associateMembers: number;
+    ncfrsRegistered: number;
+    coconutFarmers: number;
+    riceFarmers: number;
+  };
+  treasury: {
+    cashTotal: number;
+    bankTotal: number;
+    combinedTotal: number;
+  } | null;
+  capital: {
+    totalCbuBalance: number;
+    totalSavingsBalance: number;
+    pendingWithdrawalCount: number;
+  } | null;
+  lending: {
+    activeLoanCount: number;
+    activeLoanPrincipal: number;
+    appliedLoanCount: number;
+    approvedLoanCount: number;
+    pastDueInstallmentCount: number;
+    pastDueTotalAmount: number;
+    pendingPenaltyCount: number;
+  } | null;
+  commercial: {
+    openArInvoiceCount: number;
+    openArTotal: number;
+  } | null;
+  pendingPolicies: number | null;
+  parity: {
+    trialBalanceBalanced: boolean;
+    trialBalanceDifference: number;
+    allSubledgersReconciled: boolean;
+    checks: Array<{
+      checkName: string;
+      systemAccountRole: string;
+      subledgerBalance: number;
+      glBalance: number;
+      variance: number;
+      isReconciled: boolean;
+    }>;
+  } | null;
 }
 
 interface AuditEvent {
@@ -128,57 +113,9 @@ export function DashboardPage({ userRole, office }: { userRole: string; office?:
   const canViewPolicies = hasRole(userRole, [ROLES.BranchHead, ROLES.Bookkeeper, ROLES.AuditOversight, ROLES.SystemAdmin]);
   const canViewAudit = hasRole(userRole, [ROLES.BranchHead, ROLES.Bookkeeper, ROLES.AuditOversight, ROLES.SystemAdmin]);
 
-  const membersQuery = useQuery({
-    queryKey: ['dash-members'],
-    queryFn: () => apiRequest<MemberSummary[]>('/api/v1/members?limit=1500'),
-  });
-
-  const accountsQuery = useQuery({
-    queryKey: ['dash-treasury-accounts'],
-    queryFn: () => apiRequest<CashBankAccount[]>('/api/v1/treasury/accounts'),
-    enabled: canViewTreasury,
-  });
-
-  const parityQuery = useQuery({
-    queryKey: ['dash-parity'],
-    queryFn: () => apiRequest<FullParityReport>('/api/v1/accounting/parity'),
-    enabled: canViewFinance,
-  });
-
-  const loansQuery = useQuery({
-    queryKey: ['dash-loans'],
-    queryFn: () => apiRequest<LoanSummary[]>('/api/v1/loans'),
-    enabled: canViewLending,
-  });
-
-  const pastDueQuery = useQuery({
-    queryKey: ['dash-past-due'],
-    queryFn: () => apiRequest<PastDueItem[]>('/api/v1/loans/servicing/past-due'),
-    enabled: canViewLending,
-  });
-
-  const penaltiesQuery = useQuery({
-    queryKey: ['dash-penalties'],
-    queryFn: () => apiRequest<PenaltyReviewItem[]>('/api/v1/loans/servicing/penalties?status=SUGGESTED'),
-    enabled: canViewLending,
-  });
-
-  const withdrawalsQuery = useQuery({
-    queryKey: ['dash-withdrawals'],
-    queryFn: () => apiRequest<WithdrawalRequest[]>('/api/v1/capital/withdrawals?status=PENDING_APPROVAL'),
-    enabled: canViewCapital,
-  });
-
-  const policiesQuery = useQuery({
-    queryKey: ['dash-policies'],
-    queryFn: () => apiRequest<PolicyVersion[]>('/api/v1/policies'),
-    enabled: canViewPolicies,
-  });
-
-  const invoicesQuery = useQuery({
-    queryKey: ['dash-invoices'],
-    queryFn: () => apiRequest<InvoiceSummary[]>('/api/v1/commercial/invoices'),
-    enabled: canViewCommercial,
+  const summaryQuery = useQuery({
+    queryKey: ['dashboard-summary'],
+    queryFn: () => apiRequest<DashboardSummary>('/api/v1/dashboard/summary'),
   });
 
   const auditQuery = useQuery({
@@ -187,47 +124,24 @@ export function DashboardPage({ userRole, office }: { userRole: string; office?:
     enabled: canViewAudit,
   });
 
-  const members = membersQuery.data ?? [];
-  const regularCount = members.filter((m) => m.membershipType === 'REGULAR').length;
-  const associateCount = members.filter((m) => m.membershipType === 'ASSOCIATE').length;
-  const ncfrsCount = members.filter((m) => m.ncfrsRegistered).length;
-  const coconutCount = members.filter((m) => m.isCoconutFarmer).length;
-  const riceCount = members.filter((m) => m.isRiceFarmer).length;
+  const summary = summaryQuery.data;
+  const members = summary?.members;
+  const treasury = summary?.treasury;
+  const capital = summary?.capital;
+  const lending = summary?.lending;
+  const commercial = summary?.commercial;
+  const parity = summary?.parity;
 
-  const accounts = accountsQuery.data ?? [];
-  const cashTotal = accounts.filter((a) => a.accountKind === 'CASH').reduce((s, a) => s + a.currentBalance, 0);
-  const bankTotal = accounts.filter((a) => a.accountKind === 'BANK').reduce((s, a) => s + a.currentBalance, 0);
-  const treasuryTotal = cashTotal + bankTotal;
-
-  const checks = parityQuery.data?.checks ?? [];
-  const cbuBalance = checks.find((c) => c.systemAccountRole === 'MEMBERS_SHARE_CAPITAL')?.subledgerBalance ?? 0;
-  const savingsBalance = checks.find((c) => c.systemAccountRole === 'MEMBERS_SAVINGS')?.subledgerBalance ?? 0;
-  const capitalTotal = cbuBalance + savingsBalance;
+  const capitalTotal = (capital?.totalCbuBalance ?? 0) + (capital?.totalSavingsBalance ?? 0);
+  const checks = parity?.checks ?? [];
   const reconciledCount = checks.filter((c) => c.isReconciled).length;
-
-  const loans = loansQuery.data ?? [];
-  const activeLoans = loans.filter((l) => l.status === 'ACTIVE' || l.status === 'PAST_DUE' || l.status === 'RESTRUCTURED');
-  const activeLoanPrincipal = activeLoans.reduce((s, l) => s + l.remainingPrincipal, 0);
-  const appliedLoansCount = loans.filter((l) => l.status === 'APPLIED').length;
-  const approvedLoansCount = loans.filter((l) => l.status === 'APPROVED').length;
-
-  const pastDueRows = pastDueQuery.data ?? [];
-  const pastDueTotal = pastDueRows.reduce((s, p) => s + p.totalOverdueAmount, 0);
-  const pendingPenalties = (penaltiesQuery.data ?? []).filter((p) => p.status === 'SUGGESTED').length;
-  const pendingWithdrawals = (withdrawalsQuery.data ?? []).length;
-  const pendingPolicies = (policiesQuery.data ?? []).filter((p) => p.status === 'PENDING_APPROVAL').length;
-  const openArInvoices = (invoicesQuery.data ?? []).filter(
-    (inv) => inv.paymentStatus === 'UNPAID' || inv.paymentStatus === 'PARTIALLY_PAID',
-  );
-  const openArTotal = openArInvoices.reduce((s, i) => s + i.balanceDue, 0);
-
   const isLive = office?.onboardingState === 'LIVE_OPERATIONS';
 
   const attentionItems = [
     canViewLending
       ? {
           label: 'Loans Awaiting Approval',
-          count: appliedLoansCount,
+          count: lending?.appliedLoanCount ?? 0,
           hint: 'Review applications & grant Branch Head approval',
           to: '/lending',
         }
@@ -235,7 +149,7 @@ export function DashboardPage({ userRole, office }: { userRole: string; office?:
     canViewLending
       ? {
           label: 'Approved Loans Ready for Release',
-          count: approvedLoansCount,
+          count: lending?.approvedLoanCount ?? 0,
           hint: 'Disburse net proceeds & generate schedule',
           to: '/lending',
         }
@@ -243,7 +157,7 @@ export function DashboardPage({ userRole, office }: { userRole: string; office?:
     canViewCapital
       ? {
           label: 'Pending Member Withdrawals',
-          count: pendingWithdrawals,
+          count: capital?.pendingWithdrawalCount ?? 0,
           hint: 'Dual-control sign-off on CBU/Savings withdrawals',
           to: '/capital',
         }
@@ -251,7 +165,7 @@ export function DashboardPage({ userRole, office }: { userRole: string; office?:
     canViewPolicies
       ? {
           label: 'Policy Versions Awaiting 2nd Sign-Off',
-          count: pendingPolicies,
+          count: summary?.pendingPolicies ?? 0,
           hint: 'Tier 2 financial rules awaiting checker approval',
           to: '/policies',
         }
@@ -259,7 +173,7 @@ export function DashboardPage({ userRole, office }: { userRole: string; office?:
     canViewLending
       ? {
           label: 'Manual Penalty Reviews',
-          count: pendingPenalties,
+          count: lending?.pendingPenaltyCount ?? 0,
           hint: 'Zero auto-posting: approve or waive overdue penalties',
           to: '/lending',
         }
@@ -267,8 +181,11 @@ export function DashboardPage({ userRole, office }: { userRole: string; office?:
     canViewCommercial
       ? {
           label: 'Unpaid / Partial Trade AR Invoices',
-          count: openArInvoices.length,
-          hint: openArInvoices.length > 0 ? `${formatPhp(openArTotal)} collectible balance` : 'All trading invoices settled',
+          count: commercial?.openArInvoiceCount ?? 0,
+          hint:
+            (commercial?.openArInvoiceCount ?? 0) > 0
+              ? `${formatPhp(commercial?.openArTotal ?? 0)} collectible balance`
+              : 'All trading invoices settled',
           to: '/commercial',
         }
       : null,
@@ -298,10 +215,17 @@ export function DashboardPage({ userRole, office }: { userRole: string; office?:
         <div>
           <h2 className="text-lg font-bold text-[#1E3A5F]">Cooperative Office Dashboard</h2>
           <p className="text-xs text-[#596375]">
-            Live operational snapshot for {office?.cooperativeName ?? 'DiCoPro MPC'} — {office?.branchName ?? 'Main Office'}
+            Live SQL-aggregated snapshot for {office?.cooperativeName ?? 'DiCoPro MPC'} — {office?.branchName ?? 'Main Office'}
           </p>
         </div>
       </div>
+
+      {summaryQuery.isError ? (
+        <NoticeBanner
+          tone="error"
+          message={summaryQuery.error instanceof Error ? summaryQuery.error.message : 'Unable to load dashboard summary.'}
+        />
+      ) : null}
 
       {/* 6 Management KPI Cards */}
       <section className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-3">
@@ -314,11 +238,11 @@ export function DashboardPage({ userRole, office }: { userRole: string; office?:
             <Users className="h-4 w-4 text-[#1E3A5F]" />
           </div>
           <p className="mt-2 text-xl font-bold text-[#1E3A5F] tabular-nums">
-            {members.length.toLocaleString()}{' '}
+            {(members?.totalMembers ?? 0).toLocaleString()}{' '}
             <span className="text-xs font-normal text-[#596375]">/ {(office?.memberCapacity ?? 1200).toLocaleString()}</span>
           </p>
           <p className="mt-1 text-[11px] text-[#596375]">
-            {regularCount} Regular · {associateCount} Associate · {ncfrsCount} NCFRS · {coconutCount} Coco · {riceCount} Rice
+            {members?.regularMembers ?? 0} Regular · {members?.associateMembers ?? 0} Associate · {members?.ncfrsRegistered ?? 0} NCFRS · {members?.coconutFarmers ?? 0} Coco · {members?.riceFarmers ?? 0} Rice
           </p>
         </KpiCardContainer>
 
@@ -331,11 +255,11 @@ export function DashboardPage({ userRole, office }: { userRole: string; office?:
             <Landmark className="h-4 w-4 text-[#1E3A5F]" />
           </div>
           <p className={`mt-2 text-xl font-bold tabular-nums ${canViewTreasury ? 'text-[#1E3A5F]' : 'text-[#596375]'}`}>
-            {canViewTreasury ? formatPhp(treasuryTotal) : 'Restricted'}
+            {canViewTreasury ? formatPhp(treasury?.combinedTotal ?? 0) : 'Restricted'}
           </p>
           <p className="mt-1 text-[11px] text-[#596375] tabular-nums">
             {canViewTreasury
-              ? `Cash ${formatPhp(cashTotal)} · Bank ${formatPhp(bankTotal)}`
+              ? `Cash ${formatPhp(treasury?.cashTotal ?? 0)} · Bank ${formatPhp(treasury?.bankTotal ?? 0)}`
               : 'Requires Cashier, Bookkeeper, or Branch Head role'}
           </p>
         </KpiCardContainer>
@@ -349,18 +273,14 @@ export function DashboardPage({ userRole, office }: { userRole: string; office?:
             <PiggyBank className="h-4 w-4 text-[#1E3A5F]" />
           </div>
           <p className={`mt-2 text-xl font-bold tabular-nums ${canViewCapital ? 'text-[#1E3A5F]' : 'text-[#596375]'}`}>
-            {canViewFinance
-              ? (parityQuery.isPending ? 'Loading...' : formatPhp(capitalTotal))
-              : canViewCapital
-                ? 'Counter View'
-                : 'Restricted'}
+            {canViewCapital
+              ? (summaryQuery.isPending ? 'Loading...' : formatPhp(capitalTotal))
+              : 'Restricted'}
           </p>
           <p className="mt-1 text-[11px] text-[#596375] tabular-nums">
-            {canViewFinance
-              ? `CBU ${formatPhp(cbuBalance)} · Savings ${formatPhp(savingsBalance)}`
-              : canViewCapital
-                ? 'Open CBU & Savings to check individual member ledgers'
-                : 'Requires Capital & Deposits role'}
+            {canViewCapital
+              ? `CBU ${formatPhp(capital?.totalCbuBalance ?? 0)} · Savings ${formatPhp(capital?.totalSavingsBalance ?? 0)}`
+              : 'Requires Capital & Deposits role'}
           </p>
         </KpiCardContainer>
 
@@ -373,10 +293,12 @@ export function DashboardPage({ userRole, office }: { userRole: string; office?:
             <Briefcase className="h-4 w-4 text-[#1E3A5F]" />
           </div>
           <p className={`mt-2 text-xl font-bold tabular-nums ${canViewLending ? 'text-[#1E3A5F]' : 'text-[#596375]'}`}>
-            {canViewLending ? formatPhp(activeLoanPrincipal) : 'Restricted'}
+            {canViewLending ? formatPhp(lending?.activeLoanPrincipal ?? 0) : 'Restricted'}
           </p>
           <p className="mt-1 text-[11px] text-[#596375]">
-            {canViewLending ? `${activeLoans.length} active loans · ${appliedLoansCount + approvedLoansCount} in pipeline` : 'Loan portfolio requires Lending role'}
+            {canViewLending
+              ? `${lending?.activeLoanCount ?? 0} active loans · ${(lending?.appliedLoanCount ?? 0) + (lending?.approvedLoanCount ?? 0)} in pipeline`
+              : 'Loan portfolio requires Lending role'}
           </p>
         </KpiCardContainer>
 
@@ -384,7 +306,7 @@ export function DashboardPage({ userRole, office }: { userRole: string; office?:
           to={canViewLending ? '/lending' : undefined}
           className={`rounded-lg border bg-white p-4 ${
             canViewLending
-              ? pastDueRows.length > 0
+              ? (lending?.pastDueInstallmentCount ?? 0) > 0
                 ? 'border-rose-300 bg-rose-50/30 transition hover:border-rose-500'
                 : 'border-[#E2E5E9] transition hover:border-[#1E3A5F]'
               : 'border-[#E2E5E9]'
@@ -392,15 +314,15 @@ export function DashboardPage({ userRole, office }: { userRole: string; office?:
         >
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-[#596375]">Past-Due Arrears Monitor</span>
-            <AlertTriangle className={`h-4 w-4 ${canViewLending ? (pastDueRows.length > 0 ? 'text-rose-600' : 'text-emerald-600') : 'text-[#596375]'}`} />
+            <AlertTriangle className={`h-4 w-4 ${canViewLending ? ((lending?.pastDueInstallmentCount ?? 0) > 0 ? 'text-rose-600' : 'text-emerald-600') : 'text-[#596375]'}`} />
           </div>
-          <p className={`mt-2 text-xl font-bold tabular-nums ${canViewLending ? (pastDueRows.length > 0 ? 'text-rose-700' : 'text-emerald-700') : 'text-[#596375]'}`}>
-            {canViewLending ? `${pastDueRows.length} overdue` : 'Restricted'}
+          <p className={`mt-2 text-xl font-bold tabular-nums ${canViewLending ? ((lending?.pastDueInstallmentCount ?? 0) > 0 ? 'text-rose-700' : 'text-emerald-700') : 'text-[#596375]'}`}>
+            {canViewLending ? `${lending?.pastDueInstallmentCount ?? 0} overdue` : 'Restricted'}
           </p>
           <p className="mt-1 text-[11px] text-[#596375] tabular-nums">
             {canViewLending
-              ? pastDueRows.length > 0
-                ? `${formatPhp(pastDueTotal)} total arrears · Click to review`
+              ? (lending?.pastDueInstallmentCount ?? 0) > 0
+                ? `${formatPhp(lending?.pastDueTotalAmount ?? 0)} total arrears · Click to review`
                 : 'Zero overdue installments as of today'
               : 'Requires Lending role'}
           </p>
@@ -419,20 +341,20 @@ export function DashboardPage({ userRole, office }: { userRole: string; office?:
               <p className="mt-2 text-base font-bold text-[#596375]">Accounting Role Required</p>
               <p className="mt-1 text-[11px] text-[#596375]">Managed by Bookkeeper &amp; Branch Head</p>
             </>
-          ) : parityQuery.isPending ? (
+          ) : summaryQuery.isPending ? (
             <>
               <p className="mt-2 text-base font-bold text-[#596375]">Checking parity...</p>
               <p className="mt-1 text-[11px] text-[#596375]">Verifying General Ledger &amp; subledgers</p>
             </>
-          ) : parityQuery.data ? (
+          ) : parity ? (
             <>
               <div className="mt-2 flex items-center gap-2">
                 <span className="text-xl font-bold text-[#1E3A5F] tabular-nums">
-                  {formatPhp(parityQuery.data.trialBalanceDifference)}
+                  {formatPhp(parity.trialBalanceDifference)}
                 </span>
                 <StatusBadge
-                  status={parityQuery.data.trialBalanceBalanced && parityQuery.data.allSubledgersReconciled ? 'RECONCILED' : 'VARIANCE'}
-                  label={parityQuery.data.trialBalanceBalanced && parityQuery.data.allSubledgersReconciled ? 'Balanced' : 'Check Variance'}
+                  status={parity.trialBalanceBalanced && parity.allSubledgersReconciled ? 'RECONCILED' : 'VARIANCE'}
+                  label={parity.trialBalanceBalanced && parity.allSubledgersReconciled ? 'Balanced' : 'Check Variance'}
                 />
               </div>
               <p className="mt-1 text-[11px] text-[#596375]">

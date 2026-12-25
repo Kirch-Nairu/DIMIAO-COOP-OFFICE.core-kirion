@@ -1,5 +1,7 @@
-import { useEffect, type ReactNode } from 'react';
-import { X } from 'lucide-react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { Search, X } from 'lucide-react';
+import { apiRequest } from './apiClient';
 import { formatStatusLabel } from './coopLabels';
 
 export type BadgeTone = 'emerald' | 'amber' | 'rose' | 'navy' | 'slate';
@@ -224,6 +226,119 @@ export function ModalDialog({
         </div>
         <div className="p-5">{children}</div>
       </div>
+    </div>
+  );
+}
+
+export interface MemberLookupItem {
+  id: string;
+  memberCode: string;
+  fullName: string;
+  membershipType: string;
+  membershipStatus: string;
+}
+
+export function MemberAutocomplete({
+  id,
+  value,
+  selectedLabel,
+  onSelect,
+  placeholder = 'Type member code or name...',
+  disabled = false,
+}: {
+  id?: string;
+  value: string;
+  selectedLabel?: string;
+  onSelect: (member: MemberLookupItem | null) => void;
+  placeholder?: string;
+  disabled?: boolean;
+}) {
+  const [queryText, setQueryText] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
+  const [open, setOpen] = useState(false);
+
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebouncedQuery(queryText.trim()), 200);
+    return () => window.clearTimeout(t);
+  }, [queryText]);
+
+  const searchQuery = useQuery({
+    queryKey: ['member-autocomplete', debouncedQuery],
+    queryFn: () => {
+      const qs = new URLSearchParams({ limit: '25' });
+      if (debouncedQuery) qs.set('search', debouncedQuery);
+      return apiRequest<MemberLookupItem[]>(`/api/v1/members?${qs.toString()}`);
+    },
+    enabled: open && !disabled,
+  });
+
+  if (value && selectedLabel) {
+    return (
+      <div className="mt-1 flex items-center justify-between gap-2 rounded border border-[#1E3A5F] bg-[#EEF4FA] px-3 py-1.5 text-sm">
+        <span className="truncate font-medium text-[#1E3A5F]">{selectedLabel}</span>
+        {!disabled ? (
+          <button
+            type="button"
+            aria-label="Clear selected member"
+            onClick={() => {
+              onSelect(null);
+              setQueryText('');
+              setOpen(true);
+            }}
+            className="rounded p-0.5 text-[#1E3A5F] hover:bg-white/70"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        ) : null}
+      </div>
+    );
+  }
+
+  return (
+    <div className="relative mt-1">
+      <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-[#596375]" />
+      <input
+        id={id}
+        type="text"
+        disabled={disabled}
+        placeholder={placeholder}
+        className="w-full rounded border border-[#C9CFD7] bg-white py-1.5 pl-8 pr-3 text-sm disabled:bg-[#F4F5F7]"
+        value={queryText}
+        onFocus={() => setOpen(true)}
+        onBlur={() => window.setTimeout(() => setOpen(false), 180)}
+        onChange={(e) => {
+          setQueryText(e.target.value);
+          setOpen(true);
+        }}
+      />
+      {open && !disabled ? (
+        <div className="absolute z-40 mt-1 max-h-60 w-full overflow-y-auto rounded-md border border-[#C9CFD7] bg-white shadow-lg">
+          {searchQuery.isPending ? (
+            <p className="px-3 py-2 text-xs text-[#596375]">Searching members...</p>
+          ) : (searchQuery.data ?? []).length === 0 ? (
+            <p className="px-3 py-2 text-xs text-[#596375]">No matching members found.</p>
+          ) : (
+            (searchQuery.data ?? []).map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  onSelect(m);
+                  setQueryText('');
+                  setOpen(false);
+                }}
+                className="flex w-full items-center justify-between gap-2 border-b border-[#F0F2F5] px-3 py-2 text-left text-xs hover:bg-[#EEF4FA] last:border-b-0"
+              >
+                <span className="truncate">
+                  <strong className="font-mono text-[#1E3A5F]">{m.memberCode}</strong> — {m.fullName}
+                </span>
+                <StatusBadge status={m.membershipStatus} />
+              </button>
+            ))
+          )}
+        </div>
+      ) : null}
     </div>
   );
 }

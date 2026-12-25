@@ -38,8 +38,16 @@ public sealed class CommercialPatronageModuleInstaller : IModuleInstaller
             Results.Created("/api/v1/commercial/catalog", await svc.CreateCatalogItemAsync(
                 req.ItemCode, req.ItemName, req.ItemCategory, req.UnitOfMeasure, req.DefaultUnitPrice, ct)));
 
-        group.MapGet("/invoices", async (Guid? memberId, string? paymentStatus, CommercialPatronageService svc, CancellationToken ct) =>
-            Results.Ok(await svc.ListInvoicesAsync(memberId, paymentStatus, ct)));
+        group.MapGet("/invoices", async (HttpContext http, Guid? memberId, string? paymentStatus, string? search, int? page, int? pageSize, CommercialPatronageService svc, CancellationToken ct) =>
+        {
+            var resolvedPage = Math.Max(1, page ?? 1);
+            var resolvedSize = Math.Clamp(pageSize ?? 200, 1, 1000);
+            var (items, totalCount) = await svc.ListInvoicesPagedAsync(memberId, paymentStatus, search, resolvedPage, resolvedSize, ct);
+            http.Response.Headers["X-Total-Count"] = totalCount.ToString();
+            http.Response.Headers["X-Page"] = resolvedPage.ToString();
+            http.Response.Headers["X-Page-Size"] = resolvedSize.ToString();
+            return Results.Ok(items);
+        });
 
         group.MapPost("/invoices", async (CreateSaleInvoiceRequest req, CommercialPatronageService svc, IBusinessClock clock, CancellationToken ct) =>
         {

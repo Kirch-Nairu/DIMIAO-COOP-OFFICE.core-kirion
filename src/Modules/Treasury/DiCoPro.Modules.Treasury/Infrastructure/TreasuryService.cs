@@ -618,6 +618,27 @@ public sealed class TreasuryService(
             memberId, sourceModule, sourceEventId, orCvRef, journalEntryId, now);
     }
 
+    public async Task<TreasuryDashboardStatsDto> GetDashboardStatsAsync(CancellationToken cancellationToken)
+    {
+        actorContext.RequireRole(
+            CooperativeRoles.Cashier, CooperativeRoles.Bookkeeper, CooperativeRoles.BranchHead,
+            CooperativeRoles.AuditOversight, CooperativeRoles.SystemAdmin);
+        await unitOfWork.OpenAsync(cancellationToken);
+        await using var cmd = unitOfWork.Connection.CreateCommand();
+        cmd.Transaction = unitOfWork.CurrentTransaction;
+        cmd.CommandText = """
+            SELECT COALESCE(SUM(current_balance) FILTER (WHERE account_kind = 'CASH'), 0),
+                   COALESCE(SUM(current_balance) FILTER (WHERE account_kind = 'BANK'), 0)
+            FROM treasury.cash_bank_accounts
+            WHERE is_active = TRUE;
+            """;
+        await using var r = await cmd.ExecuteReaderAsync(cancellationToken);
+        await r.ReadAsync(cancellationToken);
+        var cash = r.GetDecimal(0);
+        var bank = r.GetDecimal(1);
+        return new TreasuryDashboardStatsDto(cash, bank, cash + bank);
+    }
+
     private static CashBankAccountDto ReadAccount(NpgsqlDataReader reader) =>
         new(
             reader.GetGuid(0),

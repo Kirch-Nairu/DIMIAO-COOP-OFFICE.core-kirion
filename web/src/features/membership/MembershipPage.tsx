@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Award, FileText, Lock, Search, Sprout, Unlock, UserPlus } from 'lucide-react';
-import { apiRequest, formatPhp, getManilaBusinessDate } from '../../shared/apiClient';
-import { EmptyState, NoticeBanner, SlideOverDrawer, StatusBadge } from '../../shared/components';
+import { Award, ChevronLeft, ChevronRight, FileText, Lock, Pencil, Search, Sprout, Unlock, UserPlus } from 'lucide-react';
+import { apiRequest, apiRequestPaged, formatPhp, getManilaBusinessDate } from '../../shared/apiClient';
+import { EmptyState, ModalDialog, NoticeBanner, SlideOverDrawer, StatusBadge } from '../../shared/components';
 import { formatLoanProduct, hasRole, ROLES } from '../../shared/coopLabels';
 
 interface MemberSummary {
@@ -51,6 +51,7 @@ interface MemberProfile {
   occupation: string | null;
   spouseNextOfKin: string | null;
   piiUnmasked: boolean;
+  remarks: string | null;
 }
 
 interface CapitalAccount {
@@ -89,8 +90,13 @@ interface SeminarRecord {
   seminarTitle: string;
   seminarCategory: string;
   seminarDate: string;
+  dateTo: string | null;
   hours: number;
   venue: string | null;
+  organizer: string | null;
+  certificateIssued: boolean;
+  certificateRef: string | null;
+  remarks: string | null;
 }
 
 interface MemberActivity {
@@ -98,12 +104,19 @@ interface MemberActivity {
   activityDate: string;
   activityType: string;
   description: string;
+  roleParticipation: string | null;
+  hoursQuantity: number | null;
+  organizerUnit: string | null;
+  evidenceRef: string | null;
+  remarks: string | null;
 }
 
 export function MembershipPage({ userRole }: { userRole: string }) {
   const qc = useQueryClient();
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
+  const [page, setPage] = useState(1);
+  const pageSize = 25;
   const [showRegister, setShowRegister] = useState(false);
 
   // Registration form fields (clean placeholders, zero pre-filled fake defaults)
@@ -137,24 +150,65 @@ export function MembershipPage({ userRole }: { userRole: string }) {
   const [seminarTitle, setSeminarTitle] = useState('');
   const [seminarCategory, setSeminarCategory] = useState('Cooperative Governance');
   const [seminarDate, setSeminarDate] = useState(getManilaBusinessDate());
+  const [seminarDateTo, setSeminarDateTo] = useState('');
   const [seminarHours, setSeminarHours] = useState('4');
   const [seminarVenue, setSeminarVenue] = useState('');
+  const [seminarOrganizer, setSeminarOrganizer] = useState('');
+  const [seminarCertIssued, setSeminarCertIssued] = useState(false);
+  const [seminarCertRef, setSeminarCertRef] = useState('');
+  const [seminarRemarks, setSeminarRemarks] = useState('');
+
   const [activityType, setActivityType] = useState('General Assembly');
   const [activityDate, setActivityDate] = useState(getManilaBusinessDate());
   const [activityDesc, setActivityDesc] = useState('');
+  const [activityRole, setActivityRole] = useState('');
+  const [activityHoursQty, setActivityHoursQty] = useState('');
+  const [activityOrgUnit, setActivityOrgUnit] = useState('');
+  const [activityEvidenceRef, setActivityEvidenceRef] = useState('');
+  const [activityRemarks, setActivityRemarks] = useState('');
+
+  // Edit Member modal state
+  const [showEditModal, setShowEditModal] = useState(false);
+  const [edFirstName, setEdFirstName] = useState('');
+  const [edMiddleName, setEdMiddleName] = useState('');
+  const [edLastName, setEdLastName] = useState('');
+  const [edType, setEdType] = useState('REGULAR');
+  const [edStatus, setEdStatus] = useState('ACTIVE');
+  const [edDateJoined, setEdDateJoined] = useState('');
+  const [edBirthdate, setEdBirthdate] = useState('');
+  const [edSex, setEdSex] = useState('');
+  const [edCivilStatus, setEdCivilStatus] = useState('');
+  const [edAddress, setEdAddress] = useState('');
+  const [edMunicipality, setEdMunicipality] = useState('');
+  const [edProvince, setEdProvince] = useState('');
+  const [edContact, setEdContact] = useState('');
+  const [edEmail, setEdEmail] = useState('');
+  const [edNcfrs, setEdNcfrs] = useState(false);
+  const [edNcfrsNo, setEdNcfrsNo] = useState('');
+  const [edCoco, setEdCoco] = useState(false);
+  const [edRice, setEdRice] = useState(false);
+  const [edFarmArea, setEdFarmArea] = useState('');
+  const [edFarmLocation, setEdFarmLocation] = useState('');
+  const [edEmergencyContact, setEdEmergencyContact] = useState('');
+  const [edEmergencyContactNo, setEdEmergencyContactNo] = useState('');
+  const [edOccupation, setEdOccupation] = useState('');
+  const [edSpouse, setEdSpouse] = useState('');
+  const [edRemarks, setEdRemarks] = useState('');
+
   const [notice, setNotice] = useState<{ tone: 'info' | 'success' | 'error'; text: string } | null>(null);
 
+  const canEditMember = hasRole(userRole, [ROLES.BranchHead, ROLES.Bookkeeper, ROLES.LoanOfficer, ROLES.SystemAdmin]);
   const canRevealPii = hasRole(userRole, [ROLES.BranchHead, ROLES.Bookkeeper, ROLES.LoanOfficer, ROLES.AuditOversight, ROLES.SystemAdmin]);
   const canViewFinancials = hasRole(userRole, [ROLES.Cashier, ROLES.LoanOfficer, ROLES.Bookkeeper, ROLES.BranchHead, ROLES.AuditOversight, ROLES.SystemAdmin]);
   const canDownloadSoa = hasRole(userRole, [ROLES.LoanOfficer, ROLES.Bookkeeper, ROLES.BranchHead, ROLES.AuditOversight, ROLES.SystemAdmin]);
 
   const membersQuery = useQuery({
-    queryKey: ['members', search, statusFilter],
+    queryKey: ['members', search, statusFilter, page],
     queryFn: () => {
-      const qs = new URLSearchParams({ limit: '300' });
+      const qs = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
       if (search.trim()) qs.set('search', search.trim());
       if (statusFilter) qs.set('status', statusFilter);
-      return apiRequest<MemberSummary[]>(`/api/v1/members?${qs.toString()}`);
+      return apiRequestPaged<MemberSummary>(`/api/v1/members?${qs.toString()}`);
     },
   });
 
@@ -233,7 +287,7 @@ export function MembershipPage({ userRole }: { userRole: string }) {
       }),
     onSuccess: (created) => {
       qc.invalidateQueries({ queryKey: ['members'] });
-      qc.invalidateQueries({ queryKey: ['dash-members'] });
+      qc.invalidateQueries({ queryKey: ['dashboard-summary'] });
       setFirstName('');
       setMiddleName('');
       setLastName('');
@@ -276,6 +330,55 @@ export function MembershipPage({ userRole }: { userRole: string }) {
     onError: (e: Error) => setNotice({ tone: 'error', text: e.message }),
   });
 
+  const updateMemberMutation = useMutation({
+    mutationFn: () => {
+      if (!selectedId) return Promise.reject(new Error('No member selected.'));
+      const preserveMasked = !(revealedProfile?.id === selectedId && revealedProfile.piiUnmasked);
+      return apiRequest<MemberProfile>(`/api/v1/members/${selectedId}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          firstName: edFirstName.trim(),
+          middleName: edMiddleName.trim() || null,
+          lastName: edLastName.trim(),
+          suffix: null,
+          membershipType: edType,
+          membershipStatus: edStatus,
+          dateJoined: edDateJoined,
+          birthdate: edBirthdate || null,
+          sex: edSex || null,
+          civilStatus: edCivilStatus || null,
+          address: preserveMasked && !edAddress.trim() ? null : (edAddress.trim() || null),
+          municipality: edMunicipality.trim() || null,
+          province: edProvince.trim() || null,
+          contactNumber: preserveMasked && !edContact.trim() ? null : (edContact.trim() || null),
+          email: preserveMasked && !edEmail.trim() ? null : (edEmail.trim() || null),
+          ncfrsRegistered: edNcfrs,
+          ncfrsNumber: edNcfrs ? (preserveMasked && !edNcfrsNo.trim() ? null : (edNcfrsNo.trim() || null)) : null,
+          isCoconutFarmer: edCoco,
+          isRiceFarmer: edRice,
+          farmAreaHectares: edFarmArea ? Number(edFarmArea) : null,
+          farmLocation: preserveMasked && !edFarmLocation.trim() ? null : (edFarmLocation.trim() || null),
+          emergencyContact: preserveMasked && !edEmergencyContact.trim() ? null : (edEmergencyContact.trim() || null),
+          emergencyContactNo: preserveMasked && !edEmergencyContactNo.trim() ? null : (edEmergencyContactNo.trim() || null),
+          occupation: edOccupation.trim() || null,
+          spouseNextOfKin: preserveMasked && !edSpouse.trim() ? null : (edSpouse.trim() || null),
+          remarks: edRemarks.trim() || null,
+          preserveMaskedPii: preserveMasked,
+        }),
+      });
+    },
+    onSuccess: (updated) => {
+      setShowEditModal(false);
+      setRevealedProfile(null);
+      qc.invalidateQueries({ queryKey: ['members'] });
+      qc.invalidateQueries({ queryKey: ['member-profile', selectedId] });
+      qc.invalidateQueries({ queryKey: ['member-360-migs', selectedId] });
+      qc.invalidateQueries({ queryKey: ['dashboard-summary'] });
+      setNotice({ tone: 'success', text: `Updated member ${updated.memberCode} (${updated.membershipType} · ${updated.membershipStatus}).` });
+    },
+    onError: (e: Error) => setNotice({ tone: 'error', text: e.message }),
+  });
+
   const addSeminarMutation = useMutation({
     mutationFn: () =>
       apiRequest(`/api/v1/members/${selectedId}/seminars`, {
@@ -284,15 +387,25 @@ export function MembershipPage({ userRole }: { userRole: string }) {
           seminarTitle: seminarTitle.trim(),
           seminarCategory,
           seminarDate,
+          dateTo: seminarDateTo || null,
           hours: Number(seminarHours) || 1,
           venue: seminarVenue.trim() || null,
+          organizer: seminarOrganizer.trim() || null,
+          certificateIssued: seminarCertIssued,
+          certificateRef: seminarCertIssued && seminarCertRef.trim() ? seminarCertRef.trim() : null,
+          remarks: seminarRemarks.trim() || null,
         }),
       }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['member-360-seminars', selectedId] });
       qc.invalidateQueries({ queryKey: ['member-360-migs', selectedId] });
       setSeminarTitle('');
+      setSeminarDateTo('');
       setSeminarVenue('');
+      setSeminarOrganizer('');
+      setSeminarCertIssued(false);
+      setSeminarCertRef('');
+      setSeminarRemarks('');
     },
     onError: (e: Error) => setNotice({ tone: 'error', text: e.message }),
   });
@@ -305,18 +418,63 @@ export function MembershipPage({ userRole }: { userRole: string }) {
           activityDate,
           activityType,
           description: activityDesc.trim(),
+          roleParticipation: activityRole.trim() || null,
+          hoursQuantity: activityHoursQty ? Number(activityHoursQty) : null,
+          organizerUnit: activityOrgUnit.trim() || null,
+          evidenceRef: activityEvidenceRef.trim() || null,
+          remarks: activityRemarks.trim() || null,
         }),
       }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['member-360-activities', selectedId] });
+      qc.invalidateQueries({ queryKey: ['member-360-migs', selectedId] });
       setActivityDesc('');
+      setActivityRole('');
+      setActivityHoursQty('');
+      setActivityOrgUnit('');
+      setActivityEvidenceRef('');
+      setActivityRemarks('');
     },
     onError: (e: Error) => setNotice({ tone: 'error', text: e.message }),
   });
 
   const activeProfile = revealedProfile?.id === selectedId ? revealedProfile : profileQuery.data;
+  const memberItems = membersQuery.data?.items ?? [];
+  const totalMembers = membersQuery.data?.totalCount ?? 0;
+  const totalPages = Math.max(1, Math.ceil(totalMembers / pageSize));
   const cbuBal = (capitalQuery.data ?? []).find((a) => a.accountType === 'CBU')?.currentBalance ?? 0;
   const savBal = (capitalQuery.data ?? []).find((a) => a.accountType === 'SAVINGS')?.currentBalance ?? 0;
+
+  const openEditForActiveProfile = () => {
+    if (!activeProfile) return;
+    const isUnmasked = activeProfile.piiUnmasked;
+    setEdFirstName(activeProfile.firstName);
+    setEdMiddleName(activeProfile.middleName ?? '');
+    setEdLastName(activeProfile.lastName);
+    setEdType(activeProfile.membershipType);
+    setEdStatus(activeProfile.membershipStatus);
+    setEdDateJoined(activeProfile.dateJoined);
+    setEdBirthdate(isUnmasked ? (activeProfile.birthdate ?? '') : '');
+    setEdSex(activeProfile.sex ?? '');
+    setEdCivilStatus(activeProfile.civilStatus ?? '');
+    setEdAddress(isUnmasked ? (activeProfile.address ?? '') : '');
+    setEdMunicipality(activeProfile.municipality ?? '');
+    setEdProvince(activeProfile.province ?? '');
+    setEdContact(isUnmasked ? (activeProfile.contactNumber ?? '') : '');
+    setEdEmail(isUnmasked ? (activeProfile.email ?? '') : '');
+    setEdNcfrs(activeProfile.ncfrsRegistered);
+    setEdNcfrsNo(isUnmasked ? (activeProfile.ncfrsNumber ?? '') : '');
+    setEdCoco(activeProfile.isCoconutFarmer);
+    setEdRice(activeProfile.isRiceFarmer);
+    setEdFarmArea(activeProfile.farmAreaHectares != null ? String(activeProfile.farmAreaHectares) : '');
+    setEdFarmLocation(isUnmasked ? (activeProfile.farmLocation ?? '') : '');
+    setEdEmergencyContact(isUnmasked ? (activeProfile.emergencyContact ?? '') : '');
+    setEdEmergencyContactNo(isUnmasked ? (activeProfile.emergencyContactNo ?? '') : '');
+    setEdOccupation(activeProfile.occupation ?? '');
+    setEdSpouse(isUnmasked ? (activeProfile.spouseNextOfKin ?? '') : '');
+    setEdRemarks(activeProfile.remarks ?? '');
+    setShowEditModal(true);
+  };
 
   return (
     <div className="space-y-5">
@@ -473,7 +631,10 @@ export function MembershipPage({ userRole }: { userRole: string }) {
               placeholder="Search member code or name..."
               className="w-full rounded border border-[#C9CFD7] py-1.5 pl-8 pr-3 text-xs"
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPage(1);
+              }}
             />
           </div>
           <div className="flex items-center gap-2">
@@ -481,21 +642,25 @@ export function MembershipPage({ userRole }: { userRole: string }) {
               aria-label="Filter by membership status"
               className="rounded border border-[#C9CFD7] px-2.5 py-1.5 text-xs"
               value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
+              onChange={(e) => {
+                setStatusFilter(e.target.value);
+                setPage(1);
+              }}
             >
               <option value="">All Statuses</option>
               <option value="ACTIVE">Active</option>
               <option value="INACTIVE">Inactive</option>
               <option value="SUSPENDED">Suspended</option>
               <option value="WITHDRAWN">Withdrawn</option>
+              <option value="DECEASED">Deceased</option>
             </select>
-            <span className="text-xs font-medium text-[#596375]">
-              {(membersQuery.data ?? []).length} member(s)
+            <span className="text-xs font-medium text-[#596375] tabular-nums">
+              {totalMembers.toLocaleString()} member(s)
             </span>
           </div>
         </div>
 
-        {(membersQuery.data ?? []).length === 0 ? (
+        {memberItems.length === 0 ? (
           <div className="mt-4">
             <EmptyState
               title="No cooperative members match this filter"
@@ -503,6 +668,7 @@ export function MembershipPage({ userRole }: { userRole: string }) {
             />
           </div>
         ) : (
+          <>
           <div className="mt-4 overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="border-b border-[#E2E5E9] bg-[#F7F7F5] text-[#596375]">
@@ -518,7 +684,7 @@ export function MembershipPage({ userRole }: { userRole: string }) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E2E5E9]">
-                {(membersQuery.data ?? []).map((m) => (
+                {memberItems.map((m) => (
                   <tr
                     key={m.id}
                     onClick={() => {
@@ -559,6 +725,30 @@ export function MembershipPage({ userRole }: { userRole: string }) {
               </tbody>
             </table>
           </div>
+          {totalPages > 1 ? (
+            <div className="mt-3 flex items-center justify-between border-t border-[#E2E5E9] pt-3 text-xs text-[#596375]">
+              <span className="tabular-nums">Page {page} of {totalPages} ({totalMembers.toLocaleString()} total)</span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={page <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  className="inline-flex items-center gap-1 rounded border border-[#C9CFD7] px-2.5 py-1 font-semibold text-[#1E3A5F] disabled:opacity-40"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" /> Prev
+                </button>
+                <button
+                  type="button"
+                  disabled={page >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  className="inline-flex items-center gap-1 rounded border border-[#C9CFD7] px-2.5 py-1 font-semibold text-[#1E3A5F] disabled:opacity-40"
+                >
+                  Next <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          ) : null}
+          </>
         )}
       </section>
 
@@ -572,17 +762,28 @@ export function MembershipPage({ userRole }: { userRole: string }) {
           setRevealedProfile(null);
         }}
         headerActions={
-          selectedId && canDownloadSoa ? (
-            <a
-              href={`/api/v1/documents/members/${selectedId}/soa.pdf`}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1.5 rounded bg-[#1E3A5F] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#162C49]"
-            >
-              <FileText className="h-3.5 w-3.5" />
-              Member SOA PDF
-            </a>
-          ) : null
+          <div className="flex items-center gap-2">
+            {activeProfile && canEditMember ? (
+              <button
+                type="button"
+                onClick={openEditForActiveProfile}
+                className="inline-flex items-center gap-1 rounded border border-[#1E3A5F] px-2.5 py-1.5 text-xs font-semibold text-[#1E3A5F] hover:bg-[#EEF4FA]"
+              >
+                <Pencil className="h-3.5 w-3.5" /> Edit Profile
+              </button>
+            ) : null}
+            {selectedId && canDownloadSoa ? (
+              <a
+                href={`/api/v1/documents/members/${selectedId}/soa.pdf`}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 rounded bg-[#1E3A5F] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#162C49]"
+              >
+                <FileText className="h-3.5 w-3.5" />
+                Member SOA PDF
+              </a>
+            ) : null}
+          </div>
         }
       >
         {activeProfile ? (
@@ -695,6 +896,7 @@ export function MembershipPage({ userRole }: { userRole: string }) {
                 <div><dt className="text-[#596375]">NCFRS Number</dt><dd className="font-mono font-medium">{activeProfile.ncfrsRegistered ? (activeProfile.ncfrsNumber ?? 'Registered') : 'Not Registered'}</dd></div>
                 <div><dt className="text-[#596375]">Farm Area / Location</dt><dd className="font-medium">{activeProfile.farmAreaHectares ? `${activeProfile.farmAreaHectares} ha` : '—'} {activeProfile.farmLocation ? `· ${activeProfile.farmLocation}` : ''}</dd></div>
                 <div><dt className="text-[#596375]">Emergency / Next of Kin</dt><dd className="font-medium">{activeProfile.emergencyContact ?? activeProfile.spouseNextOfKin ?? '—'}</dd></div>
+                {activeProfile.remarks ? <div className="col-span-2"><dt className="text-[#596375]">Remarks</dt><dd className="font-medium">{activeProfile.remarks}</dd></div> : null}
               </dl>
             </div>
 
@@ -727,9 +929,14 @@ export function MembershipPage({ userRole }: { userRole: string }) {
                   <div key={s.id} className="flex items-center justify-between rounded border border-[#E2E5E9] px-2.5 py-1.5 text-xs">
                     <div>
                       <p className="font-semibold text-[#20252B]">{s.seminarTitle}</p>
-                      <p className="text-[11px] text-[#596375]">{s.seminarCategory} · {s.hours} hrs {s.venue ? `· ${s.venue}` : ''}</p>
+                      <p className="text-[11px] text-[#596375]">
+                        {s.seminarCategory} · {s.hours} hrs {s.venue ? `· ${s.venue}` : ''}{s.organizer ? ` · ${s.organizer}` : ''}
+                        {s.certificateIssued ? ` · Cert${s.certificateRef ? ` #${s.certificateRef}` : ''}` : ''}
+                      </p>
                     </div>
-                    <span className="font-mono text-[11px] text-[#596375]">{s.seminarDate}</span>
+                    <span className="font-mono text-[11px] text-[#596375] whitespace-nowrap">
+                      {s.seminarDate}{s.dateTo && s.dateTo !== s.seminarDate ? ` to ${s.dateTo}` : ''}
+                    </span>
                   </div>
                 ))}
               </div>
@@ -742,11 +949,22 @@ export function MembershipPage({ userRole }: { userRole: string }) {
                   <option value="Coconut Processing">Coconut Processing</option>
                   <option value="Entrepreneurship">Entrepreneurship</option>
                 </select>
-                <input type="date" className="rounded border border-[#C9CFD7] px-2.5 py-1.5 text-xs" value={seminarDate} onChange={(e) => setSeminarDate(e.target.value)} />
+                <input type="date" aria-label="Seminar start date" className="rounded border border-[#C9CFD7] px-2.5 py-1.5 text-xs" value={seminarDate} onChange={(e) => setSeminarDate(e.target.value)} />
+                <input type="date" aria-label="Seminar end date (optional)" className="rounded border border-[#C9CFD7] px-2.5 py-1.5 text-xs" value={seminarDateTo} onChange={(e) => setSeminarDateTo(e.target.value)} />
                 <div className="flex gap-2">
                   <input type="number" min="1" step="0.5" placeholder="Hours" className="w-20 rounded border border-[#C9CFD7] px-2 py-1.5 text-xs" value={seminarHours} onChange={(e) => setSeminarHours(e.target.value)} />
                   <input placeholder="Venue" className="flex-1 rounded border border-[#C9CFD7] px-2.5 py-1.5 text-xs" value={seminarVenue} onChange={(e) => setSeminarVenue(e.target.value)} />
                 </div>
+                <input placeholder="Organizer (e.g. CDA / PCA / DiCoPro)" className="rounded border border-[#C9CFD7] px-2.5 py-1.5 text-xs" value={seminarOrganizer} onChange={(e) => setSeminarOrganizer(e.target.value)} />
+                <label className="flex items-center gap-2 text-xs">
+                  <input type="checkbox" checked={seminarCertIssued} onChange={(e) => setSeminarCertIssued(e.target.checked)} />
+                  Certificate Issued
+                </label>
+                {seminarCertIssued ? (
+                  <input placeholder="Certificate Ref No." className="rounded border border-[#C9CFD7] px-2.5 py-1.5 text-xs" value={seminarCertRef} onChange={(e) => setSeminarCertRef(e.target.value)} />
+                ) : (
+                  <input placeholder="Seminar remarks (optional)" className="rounded border border-[#C9CFD7] px-2.5 py-1.5 text-xs" value={seminarRemarks} onChange={(e) => setSeminarRemarks(e.target.value)} />
+                )}
               </div>
               <button
                 type="button"
@@ -767,6 +985,11 @@ export function MembershipPage({ userRole }: { userRole: string }) {
                     <div>
                       <span className="font-semibold text-[#1E3A5F]">{a.activityType}:</span>{' '}
                       <span>{a.description}</span>
+                      {(a.roleParticipation || a.organizerUnit || a.evidenceRef) ? (
+                        <p className="text-[11px] text-[#596375]">
+                          {[a.roleParticipation, a.hoursQuantity != null ? `${a.hoursQuantity} hrs/qty` : null, a.organizerUnit, a.evidenceRef ? `Ref: ${a.evidenceRef}` : null].filter(Boolean).join(' · ')}
+                        </p>
+                      ) : null}
                     </div>
                     <span className="font-mono text-[11px] text-[#596375]">{a.activityDate}</span>
                   </div>
@@ -776,6 +999,11 @@ export function MembershipPage({ userRole }: { userRole: string }) {
                 <input type="date" className="rounded border border-[#C9CFD7] px-2.5 py-1.5 text-xs" value={activityDate} onChange={(e) => setActivityDate(e.target.value)} />
                 <input placeholder="Activity type (e.g. General Assembly)" className="rounded border border-[#C9CFD7] px-2.5 py-1.5 text-xs" value={activityType} onChange={(e) => setActivityType(e.target.value)} />
                 <input placeholder="Description / attendance notes" className="rounded border border-[#C9CFD7] px-2.5 py-1.5 text-xs" value={activityDesc} onChange={(e) => setActivityDesc(e.target.value)} />
+                <input placeholder="Role / Participation" className="rounded border border-[#C9CFD7] px-2.5 py-1.5 text-xs" value={activityRole} onChange={(e) => setActivityRole(e.target.value)} />
+                <input type="number" step="0.5" min="0" placeholder="Hours / Qty" className="rounded border border-[#C9CFD7] px-2.5 py-1.5 text-xs" value={activityHoursQty} onChange={(e) => setActivityHoursQty(e.target.value)} />
+                <input placeholder="Organizer / Unit" className="rounded border border-[#C9CFD7] px-2.5 py-1.5 text-xs" value={activityOrgUnit} onChange={(e) => setActivityOrgUnit(e.target.value)} />
+                <input placeholder="Evidence Ref (Attendance Sheet #)" className="rounded border border-[#C9CFD7] px-2.5 py-1.5 text-xs sm:col-span-2" value={activityEvidenceRef} onChange={(e) => setActivityEvidenceRef(e.target.value)} />
+                <input placeholder="Remarks" className="rounded border border-[#C9CFD7] px-2.5 py-1.5 text-xs" value={activityRemarks} onChange={(e) => setActivityRemarks(e.target.value)} />
               </div>
               <button
                 type="button"
@@ -791,6 +1019,147 @@ export function MembershipPage({ userRole }: { userRole: string }) {
           <p className="text-xs text-[#596375]">Loading member details...</p>
         )}
       </SlideOverDrawer>
+
+      {/* Edit Member Profile Modal */}
+      <ModalDialog
+        open={showEditModal}
+        title={activeProfile ? `Edit Member — ${activeProfile.memberCode}` : 'Edit Member'}
+        subtitle={
+          activeProfile?.piiUnmasked
+            ? 'Full RA 10173 fields editable. Changes are audit logged.'
+            : 'Leave masked PII inputs blank to preserve existing encrypted/masked values, or reveal PII first to edit them.'
+        }
+        onClose={() => setShowEditModal(false)}
+      >
+        <div className="max-h-[70vh] space-y-3 overflow-y-auto pr-1 text-xs">
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <div>
+              <label className="block font-semibold">First Name *</label>
+              <input className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5" value={edFirstName} onChange={(e) => setEdFirstName(e.target.value)} />
+            </div>
+            <div>
+              <label className="block font-semibold">Middle Name</label>
+              <input className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5" value={edMiddleName} onChange={(e) => setEdMiddleName(e.target.value)} />
+            </div>
+            <div>
+              <label className="block font-semibold">Last Name *</label>
+              <input className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5" value={edLastName} onChange={(e) => setEdLastName(e.target.value)} />
+            </div>
+            <div>
+              <label className="block font-semibold">Date Joined *</label>
+              <input type="date" className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5" value={edDateJoined} onChange={(e) => setEdDateJoined(e.target.value)} />
+            </div>
+            <div>
+              <label className="block font-semibold">Membership Type *</label>
+              <select className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5" value={edType} onChange={(e) => setEdType(e.target.value)}>
+                <option value="REGULAR">Regular Member</option>
+                <option value="ASSOCIATE">Associate Member</option>
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold">Membership Status *</label>
+              <select className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5" value={edStatus} onChange={(e) => setEdStatus(e.target.value)}>
+                <option value="ACTIVE">Active</option>
+                <option value="INACTIVE">Inactive</option>
+                <option value="SUSPENDED">Suspended</option>
+                <option value="WITHDRAWN">Withdrawn</option>
+                <option value="DECEASED">Deceased</option>
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold">Municipality</label>
+              <input className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5" value={edMunicipality} onChange={(e) => setEdMunicipality(e.target.value)} />
+            </div>
+            <div>
+              <label className="block font-semibold">Province</label>
+              <input className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5" value={edProvince} onChange={(e) => setEdProvince(e.target.value)} />
+            </div>
+            <div>
+              <label className="block font-semibold">Sex</label>
+              <select className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5" value={edSex} onChange={(e) => setEdSex(e.target.value)}>
+                <option value="">Select...</option>
+                <option value="Female">Female</option>
+                <option value="Male">Male</option>
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold">Civil Status</label>
+              <select className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5" value={edCivilStatus} onChange={(e) => setEdCivilStatus(e.target.value)}>
+                <option value="">Select...</option>
+                <option value="Single">Single</option>
+                <option value="Married">Married</option>
+                <option value="Widowed">Widowed</option>
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold">Birthdate</label>
+              <input type="date" className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5" value={edBirthdate} onChange={(e) => setEdBirthdate(e.target.value)} />
+            </div>
+            <div>
+              <label className="block font-semibold">Occupation</label>
+              <input className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5" value={edOccupation} onChange={(e) => setEdOccupation(e.target.value)} />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block font-semibold">Barangay / Street Address</label>
+              <input placeholder={activeProfile?.piiUnmasked ? '' : 'Leave blank to keep existing'} className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5" value={edAddress} onChange={(e) => setEdAddress(e.target.value)} />
+            </div>
+            <div>
+              <label className="block font-semibold">Contact Number</label>
+              <input placeholder={activeProfile?.piiUnmasked ? '' : 'Leave blank to keep existing'} className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5" value={edContact} onChange={(e) => setEdContact(e.target.value)} />
+            </div>
+            <div>
+              <label className="block font-semibold">Email</label>
+              <input placeholder={activeProfile?.piiUnmasked ? '' : 'Leave blank to keep existing'} className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5" value={edEmail} onChange={(e) => setEdEmail(e.target.value)} />
+            </div>
+            <div>
+              <label className="block font-semibold">Emergency Contact</label>
+              <input placeholder={activeProfile?.piiUnmasked ? '' : 'Leave blank to keep existing'} className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5" value={edEmergencyContact} onChange={(e) => setEdEmergencyContact(e.target.value)} />
+            </div>
+            <div>
+              <label className="block font-semibold">Emergency Contact No.</label>
+              <input placeholder={activeProfile?.piiUnmasked ? '' : 'Leave blank to keep existing'} className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5" value={edEmergencyContactNo} onChange={(e) => setEdEmergencyContactNo(e.target.value)} />
+            </div>
+            <div>
+              <label className="block font-semibold">Spouse / Next of Kin</label>
+              <input placeholder={activeProfile?.piiUnmasked ? '' : 'Leave blank to keep existing'} className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5" value={edSpouse} onChange={(e) => setEdSpouse(e.target.value)} />
+            </div>
+            <div>
+              <label className="block font-semibold">Farm Area (ha)</label>
+              <input type="number" step="0.01" min="0" className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5" value={edFarmArea} onChange={(e) => setEdFarmArea(e.target.value)} />
+            </div>
+            <div className="sm:col-span-2 flex flex-wrap gap-4 py-1">
+              <label className="flex items-center gap-1.5"><input type="checkbox" checked={edNcfrs} onChange={(e) => setEdNcfrs(e.target.checked)} /> NCFRS Registered</label>
+              <label className="flex items-center gap-1.5"><input type="checkbox" checked={edCoco} onChange={(e) => setEdCoco(e.target.checked)} /> Coconut Farmer</label>
+              <label className="flex items-center gap-1.5"><input type="checkbox" checked={edRice} onChange={(e) => setEdRice(e.target.checked)} /> Rice Farmer</label>
+            </div>
+            {edNcfrs ? (
+              <div>
+                <label className="block font-semibold">NCFRS Number</label>
+                <input placeholder={activeProfile?.piiUnmasked ? '' : 'Leave blank to keep existing'} className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5" value={edNcfrsNo} onChange={(e) => setEdNcfrsNo(e.target.value)} />
+              </div>
+            ) : null}
+            <div>
+              <label className="block font-semibold">Farm Location</label>
+              <input placeholder={activeProfile?.piiUnmasked ? '' : 'Leave blank to keep existing'} className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5" value={edFarmLocation} onChange={(e) => setEdFarmLocation(e.target.value)} />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block font-semibold">Remarks</label>
+              <input className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5" value={edRemarks} onChange={(e) => setEdRemarks(e.target.value)} />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setShowEditModal(false)} className="rounded border border-[#C9CFD7] px-3.5 py-1.5 font-semibold text-[#596375]">Cancel</button>
+            <button
+              type="button"
+              disabled={updateMemberMutation.isPending || !edFirstName.trim() || !edLastName.trim()}
+              onClick={() => updateMemberMutation.mutate()}
+              className="rounded bg-[#1E3A5F] px-4 py-1.5 font-semibold text-white hover:bg-[#162C49] disabled:opacity-50"
+            >
+              {updateMemberMutation.isPending ? 'Saving...' : 'Save Member Profile'}
+            </button>
+          </div>
+        </div>
+      </ModalDialog>
     </div>
   );
 }

@@ -97,6 +97,24 @@ export function SystemAdminPage({ userRole }: { userRole: string }) {
   const [cdaNo, setCdaNo] = useState<string | null>(null);
   const [municipality, setMunicipality] = useState<string | null>(null);
   const [province, setProvince] = useState<string | null>(null);
+  const [fiscalMonth, setFiscalMonth] = useState<string | null>(null);
+  const [memberIdPrefix, setMemberIdPrefix] = useState<string | null>(null);
+  const [memberIdPad, setMemberIdPad] = useState<string | null>(null);
+  const [memberCap, setMemberCap] = useState<string | null>(null);
+  const [smallBranchOverride, setSmallBranchOverride] = useState<boolean | null>(null);
+  const [modulesDraft, setModulesDraft] = useState<string[] | null>(null);
+
+  const ALL_COOP_MODULES = [
+    { key: 'Membership', label: 'Membership & Governance' },
+    { key: 'AgriNcfrs', label: 'Agri & NCFRS Profiling' },
+    { key: 'CbuShareCapital', label: 'Share Capital (CBU)' },
+    { key: 'Savings', label: 'Member Savings Deposits' },
+    { key: 'Lending', label: 'Lending & Collections' },
+    { key: 'CommercialPatronage', label: 'Commercial Trading & Patronage' },
+    { key: 'Treasury', label: 'Cash & Treasury' },
+    { key: 'AccountingGl', label: 'Accounting & General Ledger' },
+    { key: 'Documents', label: 'Official PDF Documents & Serials' },
+  ];
 
   // Migration CSV state (ZERO pre-filled fake CSV text; real .csv file upload pickers + optional paste toggle)
   const [cutOffDate, setCutOffDate] = useState(getManilaBusinessDate());
@@ -138,11 +156,11 @@ export function SystemAdminPage({ userRole }: { userRole: string }) {
           cdaRegistrationNo: (cdaNo ?? office?.cdaRegistrationNo ?? 'PENDING').trim(),
           municipality: (municipality ?? office?.municipality ?? 'Dimiao').trim(),
           province: (province ?? office?.province ?? 'Bohol').trim(),
-          fiscalYearStartMonth: office?.fiscalYearStartMonth ?? 1,
-          memberIdPrefix: office?.memberIdPrefix ?? 'DCP-',
-          memberIdPadLength: office?.memberIdPadLength ?? 4,
-          memberCapacity: office?.memberCapacity ?? 1200,
-          smallBranchOverrideEnabled: office?.smallBranchOverrideEnabled ?? false,
+          fiscalYearStartMonth: Number(fiscalMonth ?? office?.fiscalYearStartMonth ?? 1) || 1,
+          memberIdPrefix: (memberIdPrefix ?? office?.memberIdPrefix ?? 'DCP-').trim(),
+          memberIdPadLength: Number(memberIdPad ?? office?.memberIdPadLength ?? 4) || 4,
+          memberCapacity: Number(memberCap ?? office?.memberCapacity ?? 1200) || 1200,
+          smallBranchOverrideEnabled: smallBranchOverride ?? office?.smallBranchOverrideEnabled ?? false,
         }),
       }),
     onSuccess: (updated) => {
@@ -153,7 +171,29 @@ export function SystemAdminPage({ userRole }: { userRole: string }) {
       setCdaNo(null);
       setMunicipality(null);
       setProvince(null);
+      setFiscalMonth(null);
+      setMemberIdPrefix(null);
+      setMemberIdPad(null);
+      setMemberCap(null);
+      setSmallBranchOverride(null);
       setNotice({ tone: 'success', text: `Saved office profile for ${updated.cooperativeName} — ${updated.branchName}.` });
+    },
+    onError: (e: Error) => setNotice({ tone: 'error', text: e.message }),
+  });
+
+  const saveModulesMutation = useMutation({
+    mutationFn: () =>
+      apiRequest<OfficeProfile>('/api/v1/platform/onboarding/modules', {
+        method: 'PUT',
+        body: JSON.stringify({
+          enabledModules: modulesDraft ?? office?.enabledModules ?? ALL_COOP_MODULES.map((m) => m.key),
+        }),
+      }),
+    onSuccess: (updated) => {
+      qc.setQueryData(['office-profile'], updated);
+      qc.invalidateQueries({ queryKey: ['office-profile'] });
+      setModulesDraft(null);
+      setNotice({ tone: 'success', text: `Saved ${updated.enabledModules.length} enabled cooperative modules.` });
     },
     onError: (e: Error) => setNotice({ tone: 'error', text: e.message }),
   });
@@ -462,6 +502,65 @@ export function SystemAdminPage({ userRole }: { userRole: string }) {
                 onChange={(e) => setProvince(e.target.value)}
               />
             </div>
+            <div>
+              <label htmlFor="adm-fym" className="block text-[11px] font-semibold">Fiscal Year Start Month (1–12)</label>
+              <input
+                id="adm-fym"
+                type="number"
+                min="1"
+                max="12"
+                disabled={!canManageOfficeAndLock}
+                className="mt-1 w-full rounded border border-[#C9CFD7] bg-white px-2.5 py-1.5 font-mono text-xs disabled:bg-[#F4F5F7] disabled:text-[#596375]"
+                value={fiscalMonth ?? String(office?.fiscalYearStartMonth ?? 1)}
+                onChange={(e) => setFiscalMonth(e.target.value)}
+              />
+            </div>
+            <div>
+              <label htmlFor="adm-prefix" className="block text-[11px] font-semibold">Member ID Prefix</label>
+              <input
+                id="adm-prefix"
+                disabled={!canManageOfficeAndLock}
+                className="mt-1 w-full rounded border border-[#C9CFD7] bg-white px-2.5 py-1.5 font-mono text-xs disabled:bg-[#F4F5F7] disabled:text-[#596375]"
+                value={memberIdPrefix ?? office?.memberIdPrefix ?? 'DCP-'}
+                onChange={(e) => setMemberIdPrefix(e.target.value)}
+              />
+            </div>
+            <div>
+              <label htmlFor="adm-pad" className="block text-[11px] font-semibold">Member ID Pad Length (3–8)</label>
+              <input
+                id="adm-pad"
+                type="number"
+                min="3"
+                max="8"
+                disabled={!canManageOfficeAndLock}
+                className="mt-1 w-full rounded border border-[#C9CFD7] bg-white px-2.5 py-1.5 font-mono text-xs disabled:bg-[#F4F5F7] disabled:text-[#596375]"
+                value={memberIdPad ?? String(office?.memberIdPadLength ?? 4)}
+                onChange={(e) => setMemberIdPad(e.target.value)}
+              />
+            </div>
+            <div>
+              <label htmlFor="adm-cap" className="block text-[11px] font-semibold">Member Capacity</label>
+              <input
+                id="adm-cap"
+                type="number"
+                min="100"
+                disabled={!canManageOfficeAndLock}
+                className="mt-1 w-full rounded border border-[#C9CFD7] bg-white px-2.5 py-1.5 font-mono text-xs disabled:bg-[#F4F5F7] disabled:text-[#596375]"
+                value={memberCap ?? String(office?.memberCapacity ?? 1200)}
+                onChange={(e) => setMemberCap(e.target.value)}
+              />
+            </div>
+            <div className="flex items-end pb-1">
+              <label className="flex items-center gap-2 text-[11px] font-medium">
+                <input
+                  type="checkbox"
+                  disabled={!canManageOfficeAndLock || isLive}
+                  checked={smallBranchOverride ?? office?.smallBranchOverrideEnabled ?? false}
+                  onChange={(e) => setSmallBranchOverride(e.target.checked)}
+                />
+                Small-Branch Single-Approver Override {isLive ? '(Locked in Live)' : '(Onboarding Only)'}
+              </label>
+            </div>
           </div>
           {canManageOfficeAndLock ? (
             <button
@@ -471,6 +570,46 @@ export function SystemAdminPage({ userRole }: { userRole: string }) {
               className="mt-3 rounded bg-[#1E3A5F] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#162C49] disabled:opacity-50"
             >
               {saveOfficeMutation.isPending ? 'Saving...' : 'Save Office Profile'}
+            </button>
+          ) : null}
+        </div>
+
+        {/* Step 2: Module Activation */}
+        <div className="mt-4 rounded-md border border-[#E2E5E9] bg-[#FAFBF9] p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h4 className="text-xs font-bold text-[#1E3A5F]">Step 2 · Cooperative Module Activation</h4>
+            <span className="text-[11px] text-[#596375]">Disabled operational modules are hidden from navigation and blocked server-side.</span>
+          </div>
+          <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-3">
+            {ALL_COOP_MODULES.map((m) => {
+              const activeList = modulesDraft ?? office?.enabledModules ?? [];
+              const checked = activeList.some((x) => x.toLowerCase() === m.key.toLowerCase());
+              return (
+                <label key={m.key} className="flex items-center gap-2 text-xs font-medium text-[#20252B]">
+                  <input
+                    type="checkbox"
+                    disabled={!canManageOfficeAndLock}
+                    checked={checked}
+                    onChange={(e) => {
+                      const next = e.target.checked
+                        ? Array.from(new Set([...activeList, m.key]))
+                        : activeList.filter((x) => x.toLowerCase() !== m.key.toLowerCase());
+                      setModulesDraft(next);
+                    }}
+                  />
+                  {m.label}
+                </label>
+              );
+            })}
+          </div>
+          {canManageOfficeAndLock ? (
+            <button
+              type="button"
+              disabled={saveModulesMutation.isPending}
+              onClick={() => saveModulesMutation.mutate()}
+              className="mt-3 rounded border border-[#1E3A5F] px-3.5 py-1.5 text-xs font-semibold text-[#1E3A5F] hover:bg-[#EEF4FA] disabled:opacity-50"
+            >
+              {saveModulesMutation.isPending ? 'Saving Modules...' : 'Save Enabled Modules'}
             </button>
           ) : null}
         </div>

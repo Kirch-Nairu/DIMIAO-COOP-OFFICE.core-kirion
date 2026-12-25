@@ -46,6 +46,11 @@ public sealed record WithdrawalRequestDto(
     DateTimeOffset CreatedAtUtc,
     DateTimeOffset? DecidedAtUtc);
 
+public sealed record CapitalDashboardStatsDto(
+    decimal TotalCbuBalance,
+    decimal TotalSavingsBalance,
+    int PendingWithdrawalCount);
+
 public interface ICapitalDepositsService
 {
     Task<CapitalLedgerEntryDto> RecordDepositAsync(
@@ -93,4 +98,5 @@ public interface ICapitalDepositsService
     Task<IReadOnlyList<CapitalLedgerEntryDto>> GetMemberLedgerAsync(Guid memberId, int limit, CancellationToken cancellationToken);
     Task<IReadOnlyList<WithdrawalRequestDto>> ListWithdrawalRequestsAsync(string? status, CancellationToken cancellationToken);
     Task<decimal> GetMemberBalanceAsync(Guid memberId, string accountType, CancellationToken cancellationToken);
+    Task<CapitalDashboardStatsDto> GetDashboardStatsAsync(CancellationToken cancellationToken);
 }

@@ -53,6 +53,7 @@ interface OfficeProfile {
   branchName: string;
   memberCapacity: number;
   onboardingState: string;
+  enabledModules?: string[];
 }
 
 interface HealthResponse {
@@ -67,6 +68,7 @@ interface NavItem {
   icon: ComponentType<{ className?: string }>;
   roles: string[];
   end?: boolean;
+  moduleKey?: string;
 }
 
 interface NavGroup {
@@ -96,12 +98,14 @@ const NAV_GROUPS: NavGroup[] = [
         label: 'Loans & Collections',
         icon: Briefcase,
         roles: [ROLES.LoanOfficer, ROLES.Cashier, ROLES.Bookkeeper, ROLES.BranchHead, ROLES.AuditOversight, ROLES.SystemAdmin],
+        moduleKey: 'Lending',
       },
       {
         to: '/commercial',
         label: 'Trading & Billing',
         icon: ShoppingBag,
         roles: [ROLES.SalesClerk, ROLES.Cashier, ROLES.Bookkeeper, ROLES.BranchHead, ROLES.AuditOversight, ROLES.SystemAdmin],
+        moduleKey: 'CommercialPatronage',
       },
     ],
   },
@@ -439,9 +443,14 @@ function AuthenticatedWorkspace() {
   const isLive = office?.onboardingState === 'LIVE_OPERATIONS';
   const healthUp = healthQuery.data?.status === 'UP' && healthQuery.data?.database === 'UP';
 
+  const enabledModulesSet = new Set((office?.enabledModules ?? []).map((m) => m.toLowerCase()));
   const visibleGroups = NAV_GROUPS.map((g) => ({
     ...g,
-    items: g.items.filter((item) => hasRole(user.role, item.roles)),
+    items: g.items.filter(
+      (item) =>
+        hasRole(user.role, item.roles) &&
+        (!item.moduleKey || enabledModulesSet.size === 0 || enabledModulesSet.has(item.moduleKey.toLowerCase())),
+    ),
   })).filter((g) => g.items.length > 0);
 
   const renderSidebarLinks = (closeOnNav: boolean) => (
@@ -619,7 +628,7 @@ function AuthenticatedWorkspace() {
             <Route path="/treasury" element={<TreasuryPage />} />
             <Route path="/accounting" element={<AccountingPage onboardingState={office?.onboardingState} />} />
             <Route path="/policies" element={<PolicyDashboardPage onboardingState={office?.onboardingState} />} />
-            <Route path="/staff" element={<StaffRolesPage />} />
+            <Route path="/staff" element={<StaffRolesPage userRole={user.role} />} />
             <Route path="/audit" element={<AuditTrailPage userRole={user.role} />} />
             <Route path="/admin/system" element={<SystemAdminPage userRole={user.role} />} />
             <Route

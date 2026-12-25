@@ -56,6 +56,11 @@ public sealed record RecordTreasuryMovementCommand(
     Guid? JournalEntryId = null,
     bool AllowNegativeBalance = false);
 
+public sealed record TreasuryDashboardStatsDto(
+    decimal CashTotal,
+    decimal BankTotal,
+    decimal CombinedTotal);
+
 public interface ITreasuryService
 {
     Task<IReadOnlyList<CashBankAccountDto>> SeedDefaultCashBankAccountsAsync(CancellationToken cancellationToken);
@@ -92,4 +97,5 @@ public interface ITreasuryService
         string? slipRef,
         string remarks,
         CancellationToken cancellationToken);
+    Task<TreasuryDashboardStatsDto> GetDashboardStatsAsync(CancellationToken cancellationToken);
 }
