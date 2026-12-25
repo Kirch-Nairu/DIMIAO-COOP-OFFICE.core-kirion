@@ -3,8 +3,8 @@
 Executes an automated AES-256-GCM decrypt + SHA-256 + disposable PostgreSQL pg_restore drill on the newest .dcbackup archive.
 #>
 param(
-    [string]$InstallDir = "C:\DiCoProMPC",
-    [string]$BackupDir = "C:\DiCoProMPC\backups",
+    [string]$InstallDir = "C:\Program Files\DiCoProMPC",
+    [string]$BackupDir = "C:\ProgramData\DiCoProMPC\backups",
     [string]$BackupFile = ""
 )
 
@@ -16,7 +16,7 @@ if (-not (Test-Path $exePath)) {
 }
 
 if ([string]::IsNullOrWhiteSpace($BackupFile)) {
-    $latest = Get-ChildItem -Path $BackupDir -Filter "*.dcbackup" | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+    $latest = Get-ChildItem -Path $BackupDir -Filter "*.dcbackup" -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
     if (-not $latest) {
         throw "No .dcbackup archive found in $BackupDir."
     }

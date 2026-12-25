@@ -59,6 +59,34 @@ public sealed class SecurityAndParsingUnitTests
     }
 
     [Fact]
+    public void DotEnvLoader_LoadsExplicitFileWithoutOverwritingExistingOsEnvVar()
+    {
+        var tempFile = Path.Combine(Path.GetTempPath(), $"dicopro-dotenv-test-{Guid.NewGuid():N}.env");
+        const string newVar = "DICOPRO_TEST_DOTENV_NEW_VAR";
+        const string existingVar = "DICOPRO_TEST_DOTENV_EXISTING_VAR";
+        try
+        {
+            File.WriteAllText(tempFile, $"{newVar}=\"loaded-from-file\"\n{existingVar}=from-file\n");
+            Environment.SetEnvironmentVariable(newVar, null);
+            Environment.SetEnvironmentVariable(existingVar, "from-os");
+
+            var loadedPath = DotEnvLoader.LoadIfPresent(tempFile);
+            Assert.Equal(tempFile, loadedPath);
+            Assert.Equal("loaded-from-file", Environment.GetEnvironmentVariable(newVar));
+            Assert.Equal("from-os", Environment.GetEnvironmentVariable(existingVar));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(newVar, null);
+            Environment.SetEnvironmentVariable(existingVar, null);
+            if (File.Exists(tempFile))
+            {
+                File.Delete(tempFile);
+            }
+        }
+    }
+
+    [Fact]
     public void DotEnvLoader_LoadsMissingVariables_WithoutOverridingExistingEnvironmentValues()
     {
         var tempFile = Path.Combine(Path.GetTempPath(), $"dicopro-dotenv-test-{Guid.NewGuid():N}.env");

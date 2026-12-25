@@ -8,11 +8,12 @@ obj/
 *.snupkg
 TestResults/
 
-# Node / SPA outputs
+# Node / SPA outputs & USB release builds
 web/node_modules/
 web/dist/
 web/*.tsbuildinfo
 src/DiCoPro.Host/wwwroot/
+dist/
 
 # Secrets & local runtime state
 .env

@@ -259,27 +259,32 @@ dotnet run --project src/DiCoPro.Host --no-build --no-launch-profile
 
 ---
 
-## Production Office Server Deployment (Windows Service on LAN)
+## Production Office Server Deployment (Dedicated USB Installer → Windows Service)
 
-Each cooperative office runs one self-contained standalone installation on a dedicated office Windows PC connected to the office LAN (**zero internet required**):
+Each cooperative office runs one self-contained standalone installation on a dedicated office Windows PC connected to the office LAN (**zero internet required**), cleanly split into read-only binaries (`C:\Program Files\DiCoProMPC\`) and NTFS-hardened runtime config & backups (`C:\ProgramData\DiCoProMPC\`).
 
-1. **Install PostgreSQL 16** bound strictly to loopback (`listen_addresses = 'localhost'`). Create database `dicopro_mpc` (`OWNER postgres`) and least-privilege role `dicopro_app` (`GRANT CONNECT ON DATABASE dicopro_mpc TO dicopro_app;`).
-2. **Publish Self-Contained `win-x64` Package:**
+### Option A — Dedicated Technician USB Installer Kit (Recommended for On-Site Installs)
+1. **Build the Offline USB Kit (on your dev machine):**
    ```powershell
-   npm --prefix web ci
-   npm --prefix web run build
-   dotnet publish src/DiCoPro.Host/DiCoPro.Host.csproj -c Release -r win-x64 --self-contained true -o C:\DiCoProMPC
+   .\ops\usb-installer\Build-UsbKit.ps1
+   # Or write directly onto your technician USB stick:
+   .\ops\usb-installer\Build-UsbKit.ps1 -OutputDir "E:\DiCoProMPC-Installer"
    ```
-3. **Create `C:\DiCoProMPC\.env`** from `.env.example` with `ASPNETCORE_ENVIRONMENT=Production`, `ASPNETCORE_URLS=http://0.0.0.0:5080`, migration/app connection strings, local/USB backup directories, and a fresh 32-byte `DICOPRO_BACKUP_KEY_BASE64` *(keep a printed offline copy sealed in the cooperative vault!)*.
-4. **Install & Start Windows Service (Elevated PowerShell):**
-   ```powershell
-   .\ops\windows-service\install-service.ps1 -InstallDir C:\DiCoProMPC -Port 5080
-   ```
-5. **Run Restore-Drill Verification Before Cut-Over:**
-   ```powershell
-   .\ops\windows-service\backup-restore-drill.ps1 -InstallDir C:\DiCoProMPC -BackupFileName <archive>.dcbackup
-   ```
-6. **Complete First-Time Office Setup:** Open `http://<office-server-ip>:5080` → create the initial **Branch Head** account → enable **Offline Google Authenticator MFA** → walk through the **Progressive 6-Step Guided Setup Wizard** → execute the **10–20 Member Pilot** → lock **Opening Balances** (`₱0.00` parity) → **Live Operations**.
+   *(Optional: drop `postgresql-16.x-windows-x64.exe` inside `prerequisites\` on the USB stick for 100% zero-internet installation on fresh PCs.)*
+2. **Install On-Site (Client Office PC):**
+   - Plug in the dedicated USB stick and double-click **`Install-DiCoPro.bat`** (auto-elevates UAC).
+   - The guided installer verifies `SHA256SUMS.txt`, launches PostgreSQL 16 setup if needed, provisions least-privilege `dicopro_app` & `dicopro_mpc` (upgrade-safe — never drops existing data), mirrors self-contained binaries to `C:\Program Files\DiCoProMPC\`, generates a fresh 32-byte AES-256-GCM key & NTFS-locked `C:\ProgramData\DiCoProMPC\.env` (plus `VAULT-RECOVERY-SHEET.txt`), registers the `DiCoProMPC` Windows Service + Private-LAN Firewall rule + Desktop shortcut, verifies `/api/v1/health`, and opens the browser straight to **First-Time Admin Bootstrap**.
+3. **Prove Disaster Recovery Before Handover:**
+   - Print & seal `C:\ProgramData\DiCoProMPC\VAULT-RECOVERY-SHEET.txt` inside the cooperative vault, delete the plaintext `.txt`, run one encrypted backup in the app, and double-click **`Verify-Backup-Drill.bat`** on the USB stick.
+
+### Option B — Manual Windows Service Deployment
+```powershell
+npm --prefix web ci
+npm --prefix web run build
+dotnet publish src/DiCoPro.Host/DiCoPro.Host.csproj -c Release -r win-x64 --self-contained true -o "C:\Program Files\DiCoProMPC"
+.\ops\windows-service\install-service.ps1 -InstallDir "C:\Program Files\DiCoProMPC" -DataDir "C:\ProgramData\DiCoProMPC" -LanPort 5080
+.\ops\windows-service\backup-restore-drill.ps1
+```
 
 ---
 

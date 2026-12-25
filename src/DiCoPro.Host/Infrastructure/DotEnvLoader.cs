@@ -1,9 +1,11 @@
 namespace DiCoPro.Host.Infrastructure;
 
 /// <summary>
-/// Loads key=value pairs from a local .env file (AppContext.BaseDirectory or current working directory)
+/// Loads key=value pairs from a local .env file (explicit path, DICOPRO_ENV_FILE,
+/// %ProgramData%\DiCoProMPC\.env, AppContext.BaseDirectory\.env, or current working directory)
 /// into process environment variables without overwriting variables already provided by the OS or host.
-/// Required so native Windows Service installations booting with C:\DiCoProMPC\.env start reliably.
+/// Required so native Windows Service installations running from C:\Program Files\DiCoProMPC with
+/// mutable config in C:\ProgramData\DiCoProMPC\.env start reliably.
 /// </summary>
 public static class DotEnvLoader
 {
@@ -13,6 +15,18 @@ public static class DotEnvLoader
         if (!string.IsNullOrWhiteSpace(explicitPath))
         {
             candidates.Add(explicitPath);
+        }
+
+        var envOverride = Environment.GetEnvironmentVariable("DICOPRO_ENV_FILE");
+        if (!string.IsNullOrWhiteSpace(envOverride))
+        {
+            candidates.Add(envOverride.Trim());
+        }
+
+        var programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+        if (!string.IsNullOrWhiteSpace(programData))
+        {
+            candidates.Add(Path.Combine(programData, "DiCoProMPC", ".env"));
         }
 
         candidates.Add(Path.Combine(AppContext.BaseDirectory, ".env"));
