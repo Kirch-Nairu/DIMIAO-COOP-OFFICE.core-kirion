@@ -1114,7 +1114,7 @@ export function SystemAdminPage({
                     />
                   </div>
                   <p className="mt-1 text-[11px] text-[#596375]">
-                    Creates Cash on Hand (`CASH_ON_HAND`), Petty Cash Fund (`PETTY_CASH`), Bank - General (`BANK_GENERAL`), and Bank - Savings (`BANK_SAVINGS`).
+                    Creates four office treasury accounts ready for opening balances: <strong>Cash on Hand</strong>, <strong>Petty Cash Fund</strong>, <strong>Bank - General</strong>, and <strong>Bank - Savings</strong>.
                   </p>
                   {treasuryCount === 0 && !isLive ? (
                     <button
@@ -1416,60 +1416,149 @@ export function SystemAdminPage({
                         </div>
                       ) : null}
 
-                      {/* Downloadable Templates */}
-                      <div className="rounded-md border border-[#E2E5E9] bg-white p-3">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="text-[11px] font-bold text-[#1E3A5F]">Download Starter CSV Templates</span>
-                          <button
-                            type="button"
-                            onClick={() => setShowRawPaste((p) => !p)}
-                            className="text-[11px] font-semibold text-[#596375] underline"
-                          >
-                            {showRawPaste ? 'Hide raw CSV paste boxes' : 'Or paste CSV text manually'}
-                          </button>
-                        </div>
-                        <div className="mt-2 flex flex-wrap gap-2 text-xs">
-                          <a href="/api/v1/migration/templates/members" className="inline-flex items-center gap-1 rounded border border-[#1E3A5F] px-2.5 py-1 text-[11px] font-semibold text-[#1E3A5F] hover:bg-[#EEF4FA]">
-                            <Download className="h-3 w-3" /> Members (25-Col)
-                          </a>
-                          <a href="/api/v1/migration/templates/opening-balances" className="inline-flex items-center gap-1 rounded border border-[#1E3A5F] px-2.5 py-1 text-[11px] font-semibold text-[#1E3A5F] hover:bg-[#EEF4FA]">
-                            <Download className="h-3 w-3" /> Opening Balances + AR
-                          </a>
-                          <a href="/api/v1/migration/templates/opening-loans" className="inline-flex items-center gap-1 rounded border border-[#1E3A5F] px-2.5 py-1 text-[11px] font-semibold text-[#1E3A5F] hover:bg-[#EEF4FA]">
-                            <Download className="h-3 w-3" /> Extra Loans (Optional)
-                          </a>
-                          <a href="/api/v1/migration/templates/cash-bank" className="inline-flex items-center gap-1 rounded border border-[#1E3A5F] px-2.5 py-1 text-[11px] font-semibold text-[#1E3A5F] hover:bg-[#EEF4FA]">
-                            <Download className="h-3 w-3" /> Cash / Bank Balances
-                          </a>
+                      {/* Clear 3-Step Visual Workflow Banner */}
+                      <div className="rounded-lg border border-[#C5D4E6] bg-[#EEF4FA] p-3.5 text-xs text-[#1E3A5F]">
+                        <p className="font-bold">How to Prepare &amp; Upload Your Opening Balances</p>
+                        <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
+                          <div className="rounded-md bg-white/85 px-2.5 py-2">
+                            <p className="font-bold text-[#1E3A5F]">1. Download Templates</p>
+                            <p className="mt-0.5 text-[11px] text-[#45566B]">Click <strong>Download Template</strong> on each card below.</p>
+                          </div>
+                          <div className="rounded-md bg-white/85 px-2.5 py-2">
+                            <p className="font-bold text-[#1E3A5F]">2. Fill in Excel / Sheets</p>
+                            <p className="mt-0.5 text-[11px] text-[#45566B]">Keep Row 1 headers intact, replace the sample row with your real records, and save as <strong>.csv</strong>.</p>
+                          </div>
+                          <div className="rounded-md bg-white/85 px-2.5 py-2">
+                            <p className="font-bold text-[#1E3A5F]">3. Upload &amp; Validate</p>
+                            <p className="mt-0.5 text-[11px] text-[#45566B]">Upload each completed CSV into its matching card, then click <strong>Dry-Run Validate</strong>.</p>
+                          </div>
                         </div>
                       </div>
 
-                      {/* File Inputs */}
-                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                        <div>
-                          <label htmlFor="mig-date" className="block text-[11px] font-semibold text-[#20252B]">Cut-Off Date *</label>
-                          <input id="mig-date" type="date" className="mt-1 w-full rounded border border-[#C9CFD7] bg-white px-2.5 py-1.5 text-xs" value={cutOffDate} onChange={(e) => setCutOffDate(e.target.value)} />
+                      {/* Cut-Off Date + Raw Paste Toggle */}
+                      <div className="flex flex-wrap items-end justify-between gap-3 rounded-md border border-[#E2E5E9] bg-white p-3">
+                        <div className="w-full max-w-xs">
+                          <label htmlFor="mig-date" className="block text-[11px] font-bold text-[#1E3A5F]">
+                            Cut-Off Date (As-of Date of Your Spreadsheet Balances) *
+                          </label>
+                          <input
+                            id="mig-date"
+                            type="date"
+                            className="mt-1 w-full rounded border border-[#C9CFD7] bg-white px-2.5 py-1.5 text-xs"
+                            value={cutOffDate}
+                            onChange={(e) => setCutOffDate(e.target.value)}
+                          />
                         </div>
-                        <div>
-                          <label htmlFor="mig-f-mem" className="block text-[11px] font-semibold text-[#20252B]">1. Members CSV (25-Col)</label>
-                          <input id="mig-f-mem" type="file" accept=".csv,text/csv" onChange={(e) => handleCsvFile(e, setMembersCsv, setMembersFileName)} className="mt-1 block w-full text-xs" />
-                          {membersFileName ? <p className="mt-0.5 text-[11px] text-emerald-700">Loaded: {membersFileName}</p> : null}
-                        </div>
-                        <div>
-                          <label htmlFor="mig-f-bal" className="block text-[11px] font-semibold text-[#20252B]">2. Opening Balances + AR CSV</label>
-                          <input id="mig-f-bal" type="file" accept=".csv,text/csv" onChange={(e) => handleCsvFile(e, setBalancesCsv, setBalancesFileName)} className="mt-1 block w-full text-xs" />
-                          {balancesFileName ? <p className="mt-0.5 text-[11px] text-emerald-700">Loaded: {balancesFileName}</p> : null}
-                        </div>
-                        <div>
-                          <label htmlFor="mig-f-loans" className="block text-[11px] font-semibold text-[#20252B]">3. Extra Loans CSV (Optional)</label>
-                          <input id="mig-f-loans" type="file" accept=".csv,text/csv" onChange={(e) => handleCsvFile(e, setOpeningLoansCsv, setOpeningLoansFileName)} className="mt-1 block w-full text-xs" />
-                          {openingLoansFileName ? <p className="mt-0.5 text-[11px] text-emerald-700">Loaded: {openingLoansFileName}</p> : null}
-                        </div>
-                        <div>
-                          <label htmlFor="mig-f-cb" className="block text-[11px] font-semibold text-[#20252B]">4. Cash / Bank CSV</label>
-                          <input id="mig-f-cb" type="file" accept=".csv,text/csv" onChange={(e) => handleCsvFile(e, setCashBankCsv, setCashBankFileName)} className="mt-1 block w-full text-xs" />
-                          {cashBankFileName ? <p className="mt-0.5 text-[11px] text-emerald-700">Loaded: {cashBankFileName}</p> : null}
-                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setShowRawPaste((p) => !p)}
+                          className="text-[11px] font-semibold text-[#596375] underline hover:text-[#1E3A5F]"
+                        >
+                          {showRawPaste ? 'Hide manual CSV paste boxes' : 'Advanced: paste CSV text manually'}
+                        </button>
+                      </div>
+
+                      {/* Paired Download -> Fill -> Upload Cards (1 Card per File) */}
+                      <div className="space-y-2.5">
+                        {[
+                          {
+                            id: 'mig-f-mem',
+                            num: '1',
+                            title: 'Member Masterlist',
+                            required: step6Substage === '6A',
+                            desc: step6Substage === '6A'
+                              ? 'Names, member codes, addresses, contacts, and NCFRS/farm profile for your 10–20 pilot members.'
+                              : 'Remaining cooperative members not yet imported in the pilot batch.',
+                            templateHref: '/api/v1/migration/templates/members',
+                            fileName: membersFileName,
+                            onFile: (e: ChangeEvent<HTMLInputElement>) => handleCsvFile(e, setMembersCsv, setMembersFileName),
+                          },
+                          {
+                            id: 'mig-f-bal',
+                            num: '2',
+                            title: 'Opening Member Balances & Trade AR',
+                            required: step6Substage === '6A',
+                            desc: 'Each member’s starting Share Capital (CBU), Savings, primary active loan balance (if any), and unpaid Trade AR.',
+                            templateHref: '/api/v1/migration/templates/opening-balances',
+                            fileName: balancesFileName,
+                            onFile: (e: ChangeEvent<HTMLInputElement>) => handleCsvFile(e, setBalancesCsv, setBalancesFileName),
+                          },
+                          {
+                            id: 'mig-f-cb',
+                            num: '3',
+                            title: 'Cash on Hand & Bank Opening Balances',
+                            required: step6Substage === '6A',
+                            desc: 'Starting peso balances for Cash on Hand, Petty Cash, General Bank, or Savings Bank as of the Cut-Off Date.',
+                            templateHref: '/api/v1/migration/templates/cash-bank',
+                            fileName: cashBankFileName,
+                            onFile: (e: ChangeEvent<HTMLInputElement>) => handleCsvFile(e, setCashBankCsv, setCashBankFileName),
+                          },
+                          {
+                            id: 'mig-f-loans',
+                            num: '4',
+                            title: 'Additional Active Loans',
+                            required: false,
+                            desc: 'Only needed if a member holds a 2nd or 3rd active loan at cut-off (first active loan goes in File #2).',
+                            templateHref: '/api/v1/migration/templates/opening-loans',
+                            fileName: openingLoansFileName,
+                            onFile: (e: ChangeEvent<HTMLInputElement>) => handleCsvFile(e, setOpeningLoansCsv, setOpeningLoansFileName),
+                          },
+                        ].map((card) => (
+                          <div
+                            key={card.id}
+                            className={`rounded-lg border p-3.5 transition-colors ${
+                              card.fileName ? 'border-emerald-300 bg-emerald-50/40' : 'border-[#E2E5E9] bg-white'
+                            }`}
+                          >
+                            <div className="flex flex-wrap items-start justify-between gap-2">
+                              <div>
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="text-xs font-bold text-[#1E3A5F]">
+                                    File {card.num} · {card.title}
+                                  </span>
+                                  <span
+                                    className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                      card.required
+                                        ? 'bg-[#EEF4FA] text-[#1E3A5F]'
+                                        : 'bg-[#F4F5F7] text-[#596375]'
+                                    }`}
+                                  >
+                                    {card.required ? 'Required' : 'Optional'}
+                                  </span>
+                                  {card.fileName ? (
+                                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
+                                      <CheckCircle2 className="h-3 w-3" /> Uploaded: {card.fileName}
+                                    </span>
+                                  ) : null}
+                                </div>
+                                <p className="mt-1 text-[11px] text-[#596375]">{card.desc}</p>
+                              </div>
+                            </div>
+
+                            <div className="mt-2.5 flex flex-wrap items-center gap-2.5 border-t border-[#ECEFF3] pt-2.5">
+                              <a
+                                href={card.templateHref}
+                                className="inline-flex items-center gap-1.5 rounded border border-[#1E3A5F] bg-white px-3 py-1.5 text-[11px] font-semibold text-[#1E3A5F] hover:bg-[#EEF4FA]"
+                              >
+                                <Download className="h-3.5 w-3.5" /> Step A: Download Template (.csv)
+                              </a>
+                              <label
+                                htmlFor={card.id}
+                                className="inline-flex cursor-pointer items-center gap-1.5 rounded bg-[#1E3A5F] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#162C49]"
+                              >
+                                <Upload className="h-3.5 w-3.5" />
+                                {card.fileName ? 'Replace Filled CSV' : 'Step B: Upload Filled CSV'}
+                                <input
+                                  id={card.id}
+                                  type="file"
+                                  accept=".csv,text/csv"
+                                  onChange={card.onFile}
+                                  className="sr-only"
+                                />
+                              </label>
+                            </div>
+                          </div>
+                        ))}
                       </div>
 
                       {showRawPaste ? (
@@ -1671,7 +1760,7 @@ export function SystemAdminPage({
                     'Stage 6A Pilot (10–20 members) proves your spreadsheet columns and Cash/Bank accounts reconcile to ₱0.00.',
                     'Stage 6D permanently seals opening balances and unlocks live daily operations.',
                   ]}
-                  tip="Match your Cash/Bank CSV account_code values to CASH_ON_HAND, PETTY_CASH, BANK_GENERAL, or BANK_SAVINGS from Step 4B."
+                  tip="Open each downloaded CSV in Excel or Google Sheets, keep the first header row untouched, replace the sample Juan Dela Cruz row with your cooperative's data, and save as CSV before uploading."
                 />
               </div>
             ) : (
