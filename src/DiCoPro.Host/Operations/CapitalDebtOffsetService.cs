@@ -57,6 +57,9 @@ public sealed class CapitalDebtOffsetService(
             throw new DomainRuleException("INVALID_OFFSET_TARGET", "TargetType must be LOAN or TRADE_AR.");
         }
 
+        await tenancyService.RequireModuleEnabledAsync("CbuShareCapital", cancellationToken);
+        await tenancyService.RequireModuleEnabledAsync(targetType == "LOAN" ? "Lending" : "CommercialPatronage", cancellationToken);
+
         if (string.IsNullOrWhiteSpace(request.BoardResolutionRef) || string.IsNullOrWhiteSpace(request.Reason))
         {
             throw new DomainRuleException("OFFSET_AUTHORIZATION_REQUIRED", "Board Resolution Reference and reason are required for CBU debt offset.");
@@ -76,21 +79,29 @@ public sealed class CapitalDebtOffsetService(
             var member = await membershipService.GetMemberSummaryByIdAsync(request.MemberId, cancellationToken);
             var eventId = $"CBU-OFF-{Guid.NewGuid()}";
             string targetRef;
-            string creditRole;
             Guid? loanId = null;
+            var desc = string.Empty;
+            var jvLines = new List<JournalLineInput>();
 
             // 1. Lock target Loan or Commercial Invoice FIRST (canonical lock order: Loan/Commercial -> Capital -> GL)
             if (targetType == "LOAN")
             {
-                var (updatedLoan, _) = await lendingService.ApplyCapitalDebtOffsetInActiveTxAsync(request.TargetId, amt, cancellationToken);
-                if (updatedLoan.MemberId != member.Id)
+                var allocation = await lendingService.ApplyCapitalDebtOffsetInActiveTxAsync(request.TargetId, amt, businessDate, cancellationToken);
+                if (allocation.UpdatedLoan.MemberId != member.Id)
                 {
-                    throw new DomainRuleException("MEMBER_MISMATCH", $"Loan '{updatedLoan.LoanNo}' does not belong to member '{member.MemberCode}'.");
+                    throw new DomainRuleException("MEMBER_MISMATCH", $"Loan '{allocation.UpdatedLoan.LoanNo}' does not belong to member '{member.MemberCode}'.");
                 }
 
-                targetRef = updatedLoan.LoanNo;
-                creditRole = SystemAccountRoles.LoansReceivable;
-                loanId = updatedLoan.Id;
+                targetRef = allocation.UpdatedLoan.LoanNo;
+                loanId = allocation.UpdatedLoan.Id;
+                desc = $"RA 9520 CBU Debt Offset for {member.MemberCode} against LOAN {targetRef} (BR {request.BoardResolutionRef.Trim()}): {request.Reason.Trim()}";
+                jvLines.Add(new JournalLineInput(null, SystemAccountRoles.MembersShareCapital, amt, 0m, MemberId: member.Id, LoanId: loanId, Memo: desc));
+                if (allocation.PenaltyApplied > 0m)
+                    jvLines.Add(new JournalLineInput(null, SystemAccountRoles.PenaltyIncome, 0m, allocation.PenaltyApplied, MemberId: member.Id, LoanId: loanId, Memo: $"CBU offset penalties {targetRef}"));
+                if (allocation.InterestApplied > 0m)
+                    jvLines.Add(new JournalLineInput(null, SystemAccountRoles.InterestIncomeLoans, 0m, allocation.InterestApplied, MemberId: member.Id, LoanId: loanId, Memo: $"CBU offset interest {targetRef}"));
+                if (allocation.PrincipalApplied > 0m)
+                    jvLines.Add(new JournalLineInput(null, SystemAccountRoles.LoansReceivable, 0m, allocation.PrincipalApplied, MemberId: member.Id, LoanId: loanId, Memo: $"CBU offset principal {targetRef}"));
             }
             else
             {
@@ -101,21 +112,19 @@ public sealed class CapitalDebtOffsetService(
                 }
 
                 targetRef = updatedInv.InvoiceNo;
-                creditRole = SystemAccountRoles.TradeAccountsReceivable;
+                desc = $"RA 9520 CBU Debt Offset for {member.MemberCode} against TRADE_AR {targetRef} (BR {request.BoardResolutionRef.Trim()}): {request.Reason.Trim()}";
+                jvLines.Add(new JournalLineInput(null, SystemAccountRoles.MembersShareCapital, amt, 0m, MemberId: member.Id, Memo: desc));
+                jvLines.Add(new JournalLineInput(null, SystemAccountRoles.TradeAccountsReceivable, 0m, amt, MemberId: member.Id, Memo: desc));
             }
 
-            // 2. Post balanced GL: Dr Members' Share Capital / Cr Loans Receivable (or Trade AR)
-            var desc = $"RA 9520 CBU Debt Offset for {member.MemberCode} against {targetType} {targetRef} (BR {request.BoardResolutionRef.Trim()}): {request.Reason.Trim()}";
+            // 2. Post balanced GL: Dr Members' Share Capital / Cr Penalty, Interest, Loans Receivable (or Trade AR)
             var jv = await accountingGl.PostOperationalEntryInActiveTxAsync(new PostJournalCommand(
                 businessDate,
                 desc,
                 "CapitalDeposits",
                 "CbuDebtOffset",
                 eventId,
-                [
-                    new JournalLineInput(null, SystemAccountRoles.MembersShareCapital, amt, 0m, MemberId: member.Id, LoanId: loanId, Memo: desc),
-                    new JournalLineInput(null, creditRole, 0m, amt, MemberId: member.Id, LoanId: loanId, Memo: desc)
-                ],
+                jvLines,
                 ForcePosted: true), cancellationToken);
 
             // 3. Debit member CBU subledger atomically

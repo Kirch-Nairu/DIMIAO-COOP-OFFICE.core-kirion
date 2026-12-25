@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Calculator, CheckCircle2, RotateCcw, SlidersHorizontal, XCircle } from 'lucide-react';
 import { apiRequest, formatPhp, getManilaBusinessDate } from '../../shared/apiClient';
 import { EmptyState, ModalDialog, NoticeBanner, StatusBadge } from '../../shared/components';
-import { formatLoanProduct } from '../../shared/coopLabels';
+import { formatLoanProduct, hasRole, ROLES } from '../../shared/coopLabels';
 
 interface PolicyVersion {
   id: string;
@@ -35,9 +35,11 @@ interface DryRunPreview {
 
 type EditorTab = 'REGULAR_LOAN' | 'DIMINISHING_LOAN' | 'APPROVAL_MATRIX' | 'MIGS_RULE' | 'OPERATING_TOGGLES';
 
-export function PolicyDashboardPage({ onboardingState }: { onboardingState?: string }) {
+export function PolicyDashboardPage({ onboardingState, userRole }: { onboardingState?: string; userRole?: string }) {
   const qc = useQueryClient();
   const isLive = onboardingState === 'LIVE_OPERATIONS';
+  const canEditPolicies = hasRole(userRole, [ROLES.BranchHead, ROLES.Bookkeeper, ROLES.SystemAdmin]);
+  const canApprovePolicies = hasRole(userRole, [ROLES.BranchHead, ROLES.Bookkeeper, ROLES.AuditOversight, ROLES.SystemAdmin]);
 
   const [tab, setTab] = useState<EditorTab>('REGULAR_LOAN');
   const [boardResolutionRef, setBoardResolutionRef] = useState('');
@@ -390,7 +392,7 @@ export function PolicyDashboardPage({ onboardingState }: { onboardingState?: str
             Versioned cooperative rules hydrated directly from active policies with dry-run simulation, maker-checker approval, rejection, and immutable rollbacks.
           </p>
         </div>
-        {!isLive ? (
+        {!isLive && canEditPolicies ? (
           <button
             type="button"
             disabled={seedBaseline.isPending}
@@ -614,15 +616,17 @@ export function PolicyDashboardPage({ onboardingState }: { onboardingState?: str
             <Calculator className="h-3.5 w-3.5" />
             Run ₱10,000 Dry-Run Preview
           </button>
-          <button
-            type="button"
-            disabled={submitPolicyMutation.isPending || !boardResolutionRef.trim()}
-            onClick={() => submitPolicyMutation.mutate()}
-            className="inline-flex items-center gap-1.5 rounded bg-[#1E3A5F] px-4 py-2 text-xs font-semibold text-white hover:bg-[#162C49] disabled:opacity-50"
-          >
-            <SlidersHorizontal className="h-3.5 w-3.5" />
-            Submit for 2nd Sign-Off
-          </button>
+          {canEditPolicies ? (
+            <button
+              type="button"
+              disabled={submitPolicyMutation.isPending || !boardResolutionRef.trim()}
+              onClick={() => submitPolicyMutation.mutate()}
+              className="inline-flex items-center gap-1.5 rounded bg-[#1E3A5F] px-4 py-2 text-xs font-semibold text-white hover:bg-[#162C49] disabled:opacity-50"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              Submit for 2nd Sign-Off
+            </button>
+          ) : null}
         </div>
 
         {/* Dry-Run Simulator Card */}
@@ -695,29 +699,31 @@ export function PolicyDashboardPage({ onboardingState }: { onboardingState?: str
                     <td className="px-3 py-2"><StatusBadge status={p.status} /></td>
                     <td className="px-3 py-2 text-right whitespace-nowrap">
                       {p.status === 'PENDING_APPROVAL' ? (
-                        <div className="inline-flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            disabled={approveMutation.isPending}
-                            onClick={() => approveMutation.mutate(p.id)}
-                            className="inline-flex items-center gap-1 rounded bg-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
-                          >
-                            <CheckCircle2 className="h-3 w-3" />
-                            Approve
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setRejectTarget(p);
-                              setRejectReason('');
-                            }}
-                            className="inline-flex items-center gap-1 rounded border border-rose-700 px-2 py-1 text-[11px] font-semibold text-rose-800 hover:bg-rose-50"
-                          >
-                            <XCircle className="h-3 w-3" />
-                            Reject
-                          </button>
-                        </div>
-                      ) : p.status === 'SUPERSEDED' ? (
+                        canApprovePolicies ? (
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={approveMutation.isPending}
+                              onClick={() => approveMutation.mutate(p.id)}
+                              className="inline-flex items-center gap-1 rounded bg-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+                            >
+                              <CheckCircle2 className="h-3 w-3" />
+                              Approve
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRejectTarget(p);
+                                setRejectReason('');
+                              }}
+                              className="inline-flex items-center gap-1 rounded border border-rose-700 px-2 py-1 text-[11px] font-semibold text-rose-800 hover:bg-rose-50"
+                            >
+                              <XCircle className="h-3 w-3" />
+                              Reject
+                            </button>
+                          </div>
+                        ) : <span className="text-[#596375]">Pending Approval</span>
+                      ) : p.status === 'SUPERSEDED' && canEditPolicies ? (
                         <button
                           type="button"
                           onClick={() => {

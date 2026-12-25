@@ -696,10 +696,16 @@ public sealed class PlatformTenancyService(
         string role,
         CancellationToken cancellationToken)
     {
-        actorContext.RequireRole(CooperativeRoles.SystemAdmin, CooperativeRoles.BranchHead);
+        var actor = actorContext.RequireRole(CooperativeRoles.SystemAdmin, CooperativeRoles.BranchHead);
         if (!CooperativeRoles.All.Contains(role, StringComparer.Ordinal))
         {
             throw new DomainRuleException("INVALID_ROLE", $"Unsupported role '{role}'.");
+        }
+
+        if (string.Equals(role, CooperativeRoles.SystemAdmin, StringComparison.Ordinal) &&
+            !actor.IsInRole(CooperativeRoles.SystemAdmin))
+        {
+            throw new ForbiddenOperationException("Only an active System Admin can provision another System Admin account.");
         }
 
         await unitOfWork.BeginTransactionAsync(cancellationToken);
@@ -750,21 +756,44 @@ public sealed class PlatformTenancyService(
         await unitOfWork.BeginTransactionAsync(cancellationToken);
         try
         {
+            // Lock active administrator rows in deterministic id order first to eliminate last-admin deactivation TOCTOU races
+            var activeAdminIds = new List<Guid>();
+            await using (var lockAdminsCmd = unitOfWork.Connection.CreateCommand())
+            {
+                lockAdminsCmd.Transaction = unitOfWork.CurrentTransaction;
+                lockAdminsCmd.CommandText = """
+                    SELECT id
+                    FROM platform.staff_users
+                    WHERE is_active = TRUE AND role IN ('BranchHead', 'SystemAdmin')
+                    ORDER BY id ASC
+                    FOR UPDATE;
+                    """;
+                await using var ar = await lockAdminsCmd.ExecuteReaderAsync(cancellationToken);
+                while (await ar.ReadAsync(cancellationToken))
+                {
+                    activeAdminIds.Add(ar.GetGuid(0));
+                }
+            }
+
             var existing = await GetStaffUserForUpdateAsync(userId, cancellationToken);
+
+            if (userId == actor.UserId && !string.Equals(existing.Role, role, StringComparison.Ordinal))
+            {
+                throw new ForbiddenOperationException("Self-role modification is prohibited. Another authorized administrator must update your role.");
+            }
+
+            if ((string.Equals(existing.Role, CooperativeRoles.SystemAdmin, StringComparison.Ordinal) ||
+                 string.Equals(role, CooperativeRoles.SystemAdmin, StringComparison.Ordinal)) &&
+                !actor.IsInRole(CooperativeRoles.SystemAdmin))
+            {
+                throw new ForbiddenOperationException("Only an active System Admin can assign or modify a System Admin account.");
+            }
 
             var wasAdmin = existing.Role is CooperativeRoles.BranchHead or CooperativeRoles.SystemAdmin;
             var remainsActiveAdmin = isActive && role is CooperativeRoles.BranchHead or CooperativeRoles.SystemAdmin;
             if (wasAdmin && existing.IsActive && !remainsActiveAdmin)
             {
-                await using var countCmd = unitOfWork.Connection.CreateCommand();
-                countCmd.Transaction = unitOfWork.CurrentTransaction;
-                countCmd.CommandText = """
-                    SELECT COUNT(*)
-                    FROM platform.staff_users
-                    WHERE is_active = TRUE AND id <> @id AND role IN ('BranchHead', 'SystemAdmin');
-                    """;
-                countCmd.Parameters.AddWithValue("id", userId);
-                var otherAdmins = Convert.ToInt64(await countCmd.ExecuteScalarAsync(cancellationToken));
+                var otherAdmins = activeAdminIds.Count(id => id != userId);
                 if (otherAdmins == 0)
                 {
                     throw new DomainRuleException("LAST_ADMIN_PROTECTED", "Cannot deactivate or demote the last active Branch Head / System Admin.");
@@ -825,6 +854,11 @@ public sealed class PlatformTenancyService(
         try
         {
             var existing = await GetStaffUserForUpdateAsync(userId, cancellationToken);
+            if (string.Equals(existing.Role, CooperativeRoles.SystemAdmin, StringComparison.Ordinal) &&
+                !actor.IsInRole(CooperativeRoles.SystemAdmin))
+            {
+                throw new ForbiddenOperationException("Only an active System Admin can unlock a System Admin account.");
+            }
             await using (var cmd = unitOfWork.Connection.CreateCommand())
             {
                 cmd.Transaction = unitOfWork.CurrentTransaction;
@@ -872,6 +906,11 @@ public sealed class PlatformTenancyService(
         try
         {
             var existing = await GetStaffUserForUpdateAsync(userId, cancellationToken);
+            if (string.Equals(existing.Role, CooperativeRoles.SystemAdmin, StringComparison.Ordinal) &&
+                !actor.IsInRole(CooperativeRoles.SystemAdmin))
+            {
+                throw new ForbiddenOperationException("Only an active System Admin can reset a System Admin password.");
+            }
             var hash = PasswordHasher.HashPassword(temporaryPassword);
 
             await using (var cmd = unitOfWork.Connection.CreateCommand())
@@ -933,6 +972,11 @@ public sealed class PlatformTenancyService(
         try
         {
             var existing = await GetStaffUserForUpdateAsync(userId, cancellationToken);
+            if (string.Equals(existing.Role, CooperativeRoles.SystemAdmin, StringComparison.Ordinal) &&
+                !actor.IsInRole(CooperativeRoles.SystemAdmin))
+            {
+                throw new ForbiddenOperationException("Only an active System Admin can reset MFA on a System Admin account.");
+            }
             await using (var cmd = unitOfWork.Connection.CreateCommand())
             {
                 cmd.Transaction = unitOfWork.CurrentTransaction;

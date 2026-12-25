@@ -1,3 +1,4 @@
+using System.Text.Json;
 using DiCoPro.BuildingBlocks;
 using DiCoPro.Modules.AccountingGl.Contracts;
 using DiCoPro.Modules.AuditPrivacy.Contracts;
@@ -106,9 +107,20 @@ public sealed class TreasuryService(
             throw new DomainRuleException("INVALID_TREASURY_GL_ACCOUNT", "Treasury accounts must be mapped 1:1 to an active DEBIT-normal ASSET GL account.");
         }
 
-        if (glAccount.SystemRole is SystemAccountRoles.LoansReceivable or SystemAccountRoles.TradeAccountsReceivable)
+        if (!string.IsNullOrWhiteSpace(glAccount.SystemRole) &&
+            glAccount.SystemRole is not (SystemAccountRoles.CashOnHand or SystemAccountRoles.PettyCash or SystemAccountRoles.BankGeneral or SystemAccountRoles.BankSavings))
         {
-            throw new DomainRuleException("PROTECTED_CONTROL_ACCOUNT_ROLE", $"GL account '{glAccount.AccountCode}' is reserved for a receivable subledger.");
+            throw new DomainRuleException(
+                "PROTECTED_CONTROL_ACCOUNT_ROLE",
+                $"GL account '{glAccount.AccountCode} — {glAccount.AccountTitle}' has system role '{glAccount.SystemRole}' and cannot be bound as a Treasury cash/bank account.");
+        }
+
+        var existingGlBalance = await accountingGl.GetPostedAccountNetBalanceByIdAsync(glAccount.Id, cancellationToken);
+        if (existingGlBalance != 0m)
+        {
+            throw new DomainRuleException(
+                "NONZERO_GL_TREASURY_BINDING_BLOCKED",
+                $"Cannot bind new zero-balance Treasury account to GL account '{glAccount.AccountCode}' while its posted GL balance is {existingGlBalance:N2}. Create a dedicated fresh Cash/Bank GL account first.");
         }
 
         var id = Guid.NewGuid();
@@ -352,6 +364,16 @@ public sealed class TreasuryService(
         }
 
         return ReadAccount(reader);
+    }
+
+    public async Task<bool> IsGlAccountBoundToTreasuryAsync(Guid glAccountId, CancellationToken cancellationToken)
+    {
+        await unitOfWork.OpenAsync(cancellationToken);
+        await using var cmd = unitOfWork.Connection.CreateCommand();
+        cmd.Transaction = unitOfWork.CurrentTransaction;
+        cmd.CommandText = "SELECT EXISTS (SELECT 1 FROM treasury.cash_bank_accounts WHERE gl_account_id = @glid);";
+        cmd.Parameters.AddWithValue("glid", glAccountId);
+        return (bool)(await cmd.ExecuteScalarAsync(cancellationToken) ?? false);
     }
 
     public async Task<CashTransactionDto> GetTransactionByIdAsync(Guid transactionId, CancellationToken cancellationToken)
@@ -938,6 +960,32 @@ public sealed class TreasuryService(
                 throw new DomainRuleException("OPENING_TX_NOT_REVERSIBLE", "Opening balance cut-off transactions cannot be reversed.");
             }
 
+            if (tx.SourceEventId.StartsWith("REV-", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new DomainRuleException("REVERSAL_TX_NOT_REVERSIBLE", $"Transaction '{tx.ReferenceNo}' is already a compensating reversal entry and cannot be reversed again.");
+            }
+
+            // Guard paired inter-account transfer legs so neither leg can be reversed after its sibling was already requested/reversed
+            await using (var pairRevChk = unitOfWork.Connection.CreateCommand())
+            {
+                pairRevChk.Transaction = unitOfWork.CurrentTransaction;
+                pairRevChk.CommandText = """
+                    SELECT EXISTS (
+                        SELECT 1
+                        FROM treasury.transaction_reversal_requests r
+                        INNER JOIN treasury.cash_transactions ct ON ct.id = r.transaction_id
+                        WHERE ct.source_module = 'Treasury'
+                          AND ct.source_event_id = @seid
+                          AND r.status IN ('PENDING_APPROVAL', 'APPROVED')
+                    );
+                    """;
+                pairRevChk.Parameters.AddWithValue("seid", tx.SourceEventId);
+                if ((bool)(await pairRevChk.ExecuteScalarAsync(cancellationToken) ?? false))
+                {
+                    throw new ConflictOperationException("REVERSAL_ALREADY_REQUESTED", $"Treasury event for '{tx.ReferenceNo}' already has a pending or approved reversal.");
+                }
+            }
+
             var reqId = Guid.NewGuid();
             var now = clock.UtcNow;
             try
@@ -1021,6 +1069,32 @@ public sealed class TreasuryService(
             if (!origTx.JournalEntryId.HasValue)
             {
                 throw new DomainRuleException("MISSING_JOURNAL_ENTRY", $"Transaction '{origTx.ReferenceNo}' is not linked to a posted journal entry.");
+            }
+
+            if (origTx.SourceEventId.StartsWith("REV-", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new DomainRuleException("REVERSAL_TX_NOT_REVERSIBLE", $"Transaction '{origTx.ReferenceNo}' is already a reversal entry.");
+            }
+
+            // Re-check no sibling leg of the same source_event_id has already been approved for reversal
+            await using (var sibChk = unitOfWork.Connection.CreateCommand())
+            {
+                sibChk.Transaction = unitOfWork.CurrentTransaction;
+                sibChk.CommandText = """
+                    SELECT EXISTS (
+                        SELECT 1
+                        FROM treasury.transaction_reversal_requests r
+                        INNER JOIN treasury.cash_transactions ct ON ct.id = r.transaction_id
+                        WHERE ct.source_module = 'Treasury'
+                          AND ct.source_event_id = @seid
+                          AND r.status = 'APPROVED'
+                    );
+                    """;
+                sibChk.Parameters.AddWithValue("seid", origTx.SourceEventId);
+                if ((bool)(await sibChk.ExecuteScalarAsync(cancellationToken) ?? false))
+                {
+                    throw new ConflictOperationException("REVERSAL_ALREADY_APPROVED", $"Treasury event for '{origTx.ReferenceNo}' has already been reversed.");
+                }
             }
 
             // Load all Treasury rows belonging to this source_event_id (handles both single receipts/disbursements AND paired inter-account transfers!)
@@ -1169,6 +1243,14 @@ public sealed class TreasuryService(
         var physical = Money.Php(physicalCountedAmount).Amount;
         if (physical < 0m) throw new DomainRuleException("INVALID_CASH_COUNT", "Physical counted amount cannot be negative.");
         var denomJson = string.IsNullOrWhiteSpace(denominationsJson) ? "{}" : denominationsJson.Trim();
+        try
+        {
+            using var _ = JsonDocument.Parse(denomJson);
+        }
+        catch (JsonException)
+        {
+            throw new DomainRuleException("INVALID_DENOMINATIONS_JSON", "Cash count denominations payload must be valid JSON.");
+        }
 
         await unitOfWork.BeginTransactionAsync(cancellationToken);
         try
@@ -1321,7 +1403,7 @@ public sealed class TreasuryService(
         try
         {
             var account = await GetAccountByIdAsync(cashBankAccountId, cancellationToken);
-            var glBookBal = await accountingGl.GetPostedAccountNetBalanceByIdAsync(account.GlAccountId, cancellationToken);
+            var glBookBal = await accountingGl.GetPostedAccountNetBalanceByIdAsync(account.GlAccountId, cancellationToken, asOfDate: statementDate);
             var adjustedBank = stmtBal + dit - oc;
             var variance = adjustedBank - glBookBal;
             var id = Guid.NewGuid();

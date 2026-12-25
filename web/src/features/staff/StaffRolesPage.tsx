@@ -18,9 +18,11 @@ interface StaffUser {
   createdAtUtc: string;
 }
 
-export function StaffRolesPage({ userRole }: { userRole: string }) {
+export function StaffRolesPage({ userRole, currentUsername }: { userRole: string; currentUsername?: string }) {
   const qc = useQueryClient();
   const canManage = hasRole(userRole, [ROLES.BranchHead, ROLES.SystemAdmin]);
+  const isSystemAdmin = hasRole(userRole, [ROLES.SystemAdmin]);
+  const assignableRoles = isSystemAdmin ? ALL_ROLES : ALL_ROLES.filter((r) => r !== ROLES.SystemAdmin);
 
   const [username, setUsername] = useState('');
   const [fullName, setFullName] = useState('');
@@ -177,7 +179,7 @@ export function StaffRolesPage({ userRole }: { userRole: string }) {
             <div>
               <label htmlFor="st-role" className="block text-xs font-semibold">Cooperative Role *</label>
               <select id="st-role" className="mt-1 w-full rounded border border-[#C9CFD7] px-3 py-1.5 text-sm" value={role} onChange={(e) => setRole(e.target.value)}>
-                {ALL_ROLES.map((r) => (
+                {assignableRoles.map((r) => (
                   <option key={r} value={r}>{formatRoleLabel(r)}</option>
                 ))}
               </select>
@@ -259,6 +261,9 @@ export function StaffRolesPage({ userRole }: { userRole: string }) {
                       </td>
                       {canManage ? (
                         <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                          {u.role === ROLES.SystemAdmin && !isSystemAdmin ? (
+                            <span className="text-[11px] text-[#596375]">System Admin Protected</span>
+                          ) : (
                           <div className="inline-flex flex-wrap justify-end gap-1.5">
                             <button
                               type="button"
@@ -282,17 +287,19 @@ export function StaffRolesPage({ userRole }: { userRole: string }) {
                                 <Unlock className="h-3 w-3" /> Unlock
                               </button>
                             ) : null}
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setResetPwdTarget(u);
-                                setTempPassword('');
-                              }}
-                              className="inline-flex items-center gap-1 rounded border border-amber-700 px-2 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-50"
-                            >
-                              <KeyRound className="h-3 w-3" /> Reset Pwd
-                            </button>
-                            {u.mfaEnabled ? (
+                            {u.username !== currentUsername ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setResetPwdTarget(u);
+                                  setTempPassword('');
+                                }}
+                                className="inline-flex items-center gap-1 rounded border border-amber-700 px-2 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-50"
+                              >
+                                <KeyRound className="h-3 w-3" /> Reset Pwd
+                              </button>
+                            ) : null}
+                            {u.mfaEnabled && u.username !== currentUsername ? (
                               <button
                                 type="button"
                                 onClick={() => {
@@ -305,6 +312,7 @@ export function StaffRolesPage({ userRole }: { userRole: string }) {
                               </button>
                             ) : null}
                           </div>
+                          )}
                         </td>
                       ) : null}
                     </tr>
@@ -330,14 +338,25 @@ export function StaffRolesPage({ userRole }: { userRole: string }) {
           </div>
           <div>
             <label htmlFor="ed-st-role" className="block font-semibold">Role *</label>
-            <select id="ed-st-role" className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5" value={editRole} onChange={(e) => setEditRole(e.target.value)}>
-              {ALL_ROLES.map((r) => (
+            <select
+              id="ed-st-role"
+              disabled={editTarget?.username === currentUsername}
+              className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5 disabled:bg-[#F4F5F7]"
+              value={editRole}
+              onChange={(e) => setEditRole(e.target.value)}
+            >
+              {assignableRoles.map((r) => (
                 <option key={r} value={r}>{formatRoleLabel(r)}</option>
               ))}
             </select>
           </div>
           <label className="flex items-center gap-2 font-medium">
-            <input type="checkbox" checked={editActive} onChange={(e) => setEditActive(e.target.checked)} />
+            <input
+              type="checkbox"
+              disabled={editTarget?.username === currentUsername}
+              checked={editActive}
+              onChange={(e) => setEditActive(e.target.checked)}
+            />
             Account Active (uncheck to deactivate &amp; revoke sessions immediately)
           </label>
           <div className="flex justify-end gap-2 pt-2">

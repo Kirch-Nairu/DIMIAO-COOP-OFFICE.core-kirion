@@ -495,14 +495,16 @@ export function MembershipPage({ userRole }: { userRole: string }) {
               Export Members CSV (CAPR)
             </a>
           ) : null}
-          <button
-            type="button"
-            onClick={() => setShowRegister((prev) => !prev)}
-            className="inline-flex items-center gap-1.5 rounded bg-[#1E3A5F] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#162C49]"
-          >
-            <UserPlus className="h-3.5 w-3.5" />
-            {showRegister ? 'Close Registration Form' : 'Register New Member'}
-          </button>
+          {hasRole(userRole, [ROLES.BranchHead, ROLES.LoanOfficer, ROLES.Bookkeeper, ROLES.Cashier, ROLES.SystemAdmin]) ? (
+            <button
+              type="button"
+              onClick={() => setShowRegister((prev) => !prev)}
+              className="inline-flex items-center gap-1.5 rounded bg-[#1E3A5F] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#162C49]"
+            >
+              <UserPlus className="h-3.5 w-3.5" />
+              {showRegister ? 'Close Registration Form' : 'Register New Member'}
+            </button>
+          ) : null}
         </div>
       </div>
 

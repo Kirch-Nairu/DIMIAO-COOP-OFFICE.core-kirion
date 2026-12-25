@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { BookOpen, CheckCircle2, Eye, FileSpreadsheet, FileText, ListTree, Lock, Plus, RotateCcw, Scale, Trash2 } from 'lucide-react';
 import { apiRequest, createIdempotencyKey, formatPhp, getManilaBusinessDate } from '../../shared/apiClient';
 import { EmptyState, ModalDialog, NoticeBanner, StatusBadge } from '../../shared/components';
+import { hasRole, ROLES } from '../../shared/coopLabels';
 
 interface ChartAccount {
   id: string;
@@ -153,8 +154,9 @@ interface DraftLine {
   memo: string;
 }
 
-export function AccountingPage({ onboardingState }: { onboardingState?: string }) {
+export function AccountingPage({ onboardingState, userRole }: { onboardingState?: string; userRole?: string }) {
   const qc = useQueryClient();
+  const canWriteAccounting = hasRole(userRole, [ROLES.Bookkeeper, ROLES.BranchHead, ROLES.SystemAdmin]);
   const today = getManilaBusinessDate();
   const yearStart = `${today.slice(0, 4)}-01-01`;
   const [tab, setTab] = useState<'parity' | 'trial-balance' | 'statements' | 'ledger' | 'journals' | 'controls'>('parity');
@@ -187,6 +189,7 @@ export function AccountingPage({ onboardingState }: { onboardingState?: string }
   const [closeYear, setCloseYear] = useState(today.slice(0, 4));
   const [closeMonth, setCloseMonth] = useState(String(Number(today.slice(5, 7))));
   const [closeNotes, setCloseNotes] = useState('');
+  const [closePeriodIdemKey, setClosePeriodIdemKey] = useState(() => createIdempotencyKey());
 
   // Manual Draft JV builder
   const [jvDate, setJvDate] = useState(getManilaBusinessDate());
@@ -277,7 +280,7 @@ export function AccountingPage({ onboardingState }: { onboardingState?: string }
     qc.invalidateQueries({ queryKey: ['accounting-is'] });
     qc.invalidateQueries({ queryKey: ['accounting-ledger'] });
     qc.invalidateQueries({ queryKey: ['accounting-periods'] });
-    qc.invalidateQueries({ queryKey: ['dash-parity'] });
+    qc.invalidateQueries({ queryKey: ['dashboard-summary'] });
   };
 
   const createCoaMutation = useMutation({
@@ -306,6 +309,7 @@ export function AccountingPage({ onboardingState }: { onboardingState?: string }
     mutationFn: () =>
       apiRequest('/api/v1/accounting/periods/close-request', {
         method: 'POST',
+        idempotencyKey: closePeriodIdemKey,
         body: JSON.stringify({
           periodYear: Number(closeYear),
           periodMonth: Number(closeMonth),
@@ -313,6 +317,7 @@ export function AccountingPage({ onboardingState }: { onboardingState?: string }
         }),
       }),
     onSuccess: () => {
+      setClosePeriodIdemKey(createIdempotencyKey());
       setCloseNotes('');
       invalidateAll();
       setNotice({ tone: 'info', text: 'Fiscal period close requested. A second distinct officer must approve to lock the period.' });
@@ -324,6 +329,7 @@ export function AccountingPage({ onboardingState }: { onboardingState?: string }
     mutationFn: (id: string) =>
       apiRequest(`/api/v1/accounting/periods/${id}/approve`, {
         method: 'POST',
+        idempotencyKey: `approve-period-${id}`,
       }),
     onSuccess: () => {
       invalidateAll();
@@ -1082,14 +1088,14 @@ export function AccountingPage({ onboardingState }: { onboardingState?: string }
                 </select>
               </div>
             </div>
-            <button
-              type="button"
-              disabled={createCoaMutation.isPending || !coaCode.trim() || !coaTitle.trim()}
-              onClick={() => createCoaMutation.mutate()}
-              className="rounded bg-[#1E3A5F] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#162C49] disabled:opacity-50"
-            >
-              {createCoaMutation.isPending ? 'Creating...' : 'Create GL Account'}
-            </button>
+              <button
+                type="button"
+                disabled={createCoaMutation.isPending || !coaCode.trim() || !coaTitle.trim() || !canWriteAccounting}
+                onClick={() => createCoaMutation.mutate()}
+                className="rounded bg-[#1E3A5F] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#162C49] disabled:opacity-50"
+              >
+                {createCoaMutation.isPending ? 'Creating...' : 'Create GL Account'}
+              </button>
           </section>
 
           <section className="rounded-lg border border-[#E2E5E9] bg-white p-5 space-y-3">
@@ -1098,25 +1104,27 @@ export function AccountingPage({ onboardingState }: { onboardingState?: string }
             <div className="grid grid-cols-3 gap-2 text-xs">
               <div>
                 <label className="block font-semibold">Year</label>
-                <input type="number" className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5 font-mono" value={closeYear} onChange={(e) => setCloseYear(e.target.value)} />
+                <input type="number" className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5 font-mono" value={closeYear} onChange={(e) => { setCloseYear(e.target.value); setClosePeriodIdemKey(createIdempotencyKey()); }} />
               </div>
               <div>
                 <label className="block font-semibold">Month (1–12)</label>
-                <input type="number" min={1} max={12} className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5 font-mono" value={closeMonth} onChange={(e) => setCloseMonth(e.target.value)} />
+                <input type="number" min={1} max={12} className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5 font-mono" value={closeMonth} onChange={(e) => { setCloseMonth(e.target.value); setClosePeriodIdemKey(createIdempotencyKey()); }} />
               </div>
               <div>
                 <label className="block font-semibold">Notes</label>
                 <input className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5" placeholder="Month-end close" value={closeNotes} onChange={(e) => setCloseNotes(e.target.value)} />
               </div>
             </div>
-            <button
-              type="button"
-              disabled={requestClosePeriodMutation.isPending}
-              onClick={() => requestClosePeriodMutation.mutate()}
-              className="rounded bg-amber-700 px-4 py-1.5 text-xs font-semibold text-white hover:bg-amber-800 disabled:opacity-50"
-            >
-              {requestClosePeriodMutation.isPending ? 'Requesting...' : 'Request Period Close'}
-            </button>
+            {canWriteAccounting ? (
+              <button
+                type="button"
+                disabled={requestClosePeriodMutation.isPending}
+                onClick={() => requestClosePeriodMutation.mutate()}
+                className="rounded bg-amber-700 px-4 py-1.5 text-xs font-semibold text-white hover:bg-amber-800 disabled:opacity-50"
+              >
+                {requestClosePeriodMutation.isPending ? 'Requesting...' : 'Request Period Close'}
+              </button>
+            ) : null}
 
             <div className="mt-3 overflow-x-auto">
               <table className="w-full text-left text-xs">
@@ -1136,14 +1144,16 @@ export function AccountingPage({ onboardingState }: { onboardingState?: string }
                       <td className="px-2.5 py-1.5 text-[#596375]">{p.notes ?? '—'}</td>
                       <td className="px-2.5 py-1.5 text-right">
                         {p.status === 'PENDING_CLOSE' ? (
-                          <button
-                            type="button"
-                            disabled={approveClosePeriodMutation.isPending}
-                            onClick={() => approveClosePeriodMutation.mutate(p.id)}
-                            className="rounded bg-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-800"
-                          >
-                            Approve &amp; Lock
-                          </button>
+                          canWriteAccounting ? (
+                            <button
+                              type="button"
+                              disabled={approveClosePeriodMutation.isPending}
+                              onClick={() => approveClosePeriodMutation.mutate(p.id)}
+                              className="rounded bg-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+                            >
+                              Approve &amp; Lock
+                            </button>
+                          ) : <span className="text-[#596375]">Pending Approval</span>
                         ) : <span className="text-[#596375]">Locked</span>}
                       </td>
                     </tr>

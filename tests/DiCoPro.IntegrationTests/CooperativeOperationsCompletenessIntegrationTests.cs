@@ -879,7 +879,7 @@ public sealed class CooperativeOperationsCompletenessIntegrationTests(Disposable
         Assert.Equal("APPROVED", brApp!.Status);
 
         // 4. Fiscal Period Lock: close 2026-06 (dual control) -> backdated entry on 2026-06-15 MUST fail with 422 ACCOUNTING_PERIOD_CLOSED!
-        var closeReqResp = await bkClient.PostAsJsonAsync("/api/v1/accounting/periods/close-request", new
+        var closeReqResp = await bkClient.PostJsonIdempotentAsync("/api/v1/accounting/periods/close-request", new
         {
             periodYear = 2026,
             periodMonth = 6,
@@ -887,7 +887,7 @@ public sealed class CooperativeOperationsCompletenessIntegrationTests(Disposable
         });
         Assert.Equal(HttpStatusCode.Created, closeReqResp.StatusCode);
         var period = await closeReqResp.Content.ReadFromJsonAsync<FiscalPeriodDto>();
-        Assert.Equal(HttpStatusCode.OK, (await bhClient.PostAsync($"/api/v1/accounting/periods/{period!.Id}/approve", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await bhClient.PostIdempotentAsync($"/api/v1/accounting/periods/{period!.Id}/approve")).StatusCode);
 
         var backdatedResp = await bhClient.PostJsonIdempotentAsync("/api/v1/treasury/disbursements", new
         {
@@ -1013,6 +1013,625 @@ public sealed class CooperativeOperationsCompletenessIntegrationTests(Disposable
         await using var piiCmd = conn.CreateCommand();
         piiCmd.CommandText = "SELECT COUNT(*) FROM audit.pii_access_logs WHERE access_scope = 'MEMBER_DIRECTORY_CSV_EXPORT';";
         Assert.True(Convert.ToInt32(await piiCmd.ExecuteScalarAsync()) >= 1);
+    }
+
+    [Fact]
+    public async Task CommercialVoidGuards_RejectsOpeningTradeAr_PostRequestSettlementToctou_And_CbuDebtOffsetInvoices()
+    {
+        var db = await pg.CreateIsolatedDatabaseAsync("commvoid");
+        await using var factory = TestHostFactory.Create(db);
+        using var bhClient = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
+        using var bkClient = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
+
+        await bhClient.PostAsJsonAsync("/api/v1/auth/bootstrap-admin", new
+        {
+            username = "bh_cv",
+            fullName = "Branch Head",
+            password = "StrongPassword123!",
+            role = CooperativeRoles.BranchHead
+        });
+        await bhClient.PostAsJsonAsync("/api/v1/auth/login", new { username = "bh_cv", password = "StrongPassword123!" });
+        await TestHostFactory.CreateAndActivateStaffAsync(bhClient, bkClient, "bk_cv", "Bookkeeper", "BookkeeperPass123!", CooperativeRoles.Bookkeeper);
+
+        Assert.Equal(HttpStatusCode.Created, (await bhClient.PostAsJsonAsync("/api/v1/policies/seed-baseline", new { boardResolutionRef = "BR-2026-CV" })).StatusCode);
+        Assert.Equal(HttpStatusCode.Created, (await bhClient.PostAsJsonAsync("/api/v1/accounting/coa/load-preset", new { presetName = CoaPresets.CdaMc202224 })).StatusCode);
+        var accounts = await (await bhClient.PostAsync("/api/v1/treasury/accounts/seed-defaults", null)).Content.ReadFromJsonAsync<List<CashBankAccountDto>>();
+        var cash = accounts!.Single(a => a.AccountCode == "CASH_ON_HAND");
+
+        // Complete onboarding with opening Trade AR for DCP-0001
+        Assert.Equal(HttpStatusCode.Created, (await bhClient.PostAsJsonAsync("/api/v1/migration/pilot-import", new
+        {
+            cutOffDate = "2026-07-01",
+            membersCsv = Build25ColMembersCsv(1, 10),
+            openingBalancesCsv = Build8ColBalancesCsv(1, 10, tradeArPerMember: 250.00m),
+            cashBankCsv = "account_code,opening_balance\nCASH_ON_HAND,50000.00\n"
+        })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await bhClient.PostAsJsonAsync("/api/v1/migration/pilot-signoff", new { notes = "Pilot ok" })).StatusCode);
+        Assert.Equal(HttpStatusCode.Created, (await bkClient.PostAsJsonAsync("/api/v1/migration/cutoff-import", new
+        {
+            cutOffDate = "2026-07-01",
+            membersCsv = string.Empty,
+            openingBalancesCsv = string.Empty,
+            cashBankCsv = string.Empty
+        })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await bhClient.PostAsJsonAsync("/api/v1/migration/lock-opening-balances", new
+        {
+            boardResolutionRef = "BR-2026-CV-LOCK",
+            remarks = "Locked"
+        })).StatusCode);
+
+        var catalog = await (await bhClient.PostAsync("/api/v1/commercial/catalog/seed-defaults", null)).Content.ReadFromJsonAsync<List<CatalogItemDto>>();
+        var rice = catalog!.Single(c => c.ItemCode == "BUKID_RICE");
+        var members = await bhClient.GetFromJsonAsync<List<MemberSummaryDto>>("/api/v1/members?search=DCP-0001");
+        var member = members!.Single();
+
+        // 1. Voiding an Opening Cut-Off Trade AR invoice MUST be rejected (422) so shared migration JV is never reversed!
+        var openingInvoices = await bhClient.GetFromJsonAsync<List<PatronageInvoiceDto>>($"/api/v1/commercial/invoices?memberId={member.Id}");
+        var openingArInv = openingInvoices!.Single(i => i.OrSiRef == "OPENING");
+        var openingVoidResp = await bkClient.PostJsonIdempotentAsync($"/api/v1/commercial/invoices/{openingArInv.Id}/void-request", new
+        {
+            businessDate = "2026-07-05",
+            reason = "Attempt to void opening cut-off AR"
+        });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, openingVoidResp.StatusCode);
+
+        // Verify opening Trade AR does NOT inflate annual commercial patronage purchases!
+        var patSummary = await bhClient.GetFromJsonAsync<MemberPatronageSummaryDto>($"/api/v1/commercial/members/{member.Id}/patronage?fiscalYear=2026");
+        Assert.Equal(0.00m, patSummary!.CommercialPurchasesTotal);
+        Assert.Equal(250.00m, patSummary.OpenTradeArBalance);
+
+        // 2. TOCTOU Race: request void on unpaid/partial invoice, settle AR in between, then approve void -> MUST be rejected (422)!
+        var partialInv = await (await bkClient.PostJsonIdempotentAsync("/api/v1/commercial/invoices", new
+        {
+            memberId = member.Id,
+            itemId = rice.Id,
+            businessDate = "2026-07-05",
+            quantity = 2.0m,
+            amountPaid = 200.00m,
+            cashBankAccountId = cash.Id,
+            orSiRef = "OR-TOCTOU-01"
+        })).Content.ReadFromJsonAsync<PatronageInvoiceDto>();
+        Assert.Equal(HttpStatusCode.Created, (await bkClient.PostJsonIdempotentAsync($"/api/v1/commercial/invoices/{partialInv!.Id}/void-request", new
+        {
+            businessDate = "2026-07-06",
+            reason = "Void requested before settlement race"
+        })).StatusCode);
+        Assert.Equal(HttpStatusCode.Created, (await bkClient.PostJsonIdempotentAsync($"/api/v1/commercial/invoices/{partialInv.Id}/settle", new
+        {
+            cashBankAccountId = cash.Id,
+            businessDate = "2026-07-06",
+            amount = 100.00m,
+            orRef = "OR-TOCTOU-SET-01"
+        })).StatusCode);
+        var toctouApproveResp = await bhClient.PostIdempotentAsync($"/api/v1/commercial/invoices/{partialInv.Id}/approve");
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, toctouApproveResp.StatusCode);
+
+        // 3. CBU Debt Offset Invoice: apply CBU debt offset to an unpaid invoice -> void request MUST be rejected (422)!
+        var offsetInv = await (await bkClient.PostJsonIdempotentAsync("/api/v1/commercial/invoices", new
+        {
+            memberId = member.Id,
+            itemId = rice.Id,
+            businessDate = "2026-07-07",
+            quantity = 1.0m,
+            amountPaid = 0.00m
+        })).Content.ReadFromJsonAsync<PatronageInvoiceDto>();
+        Assert.Equal(HttpStatusCode.Created, (await bhClient.PostJsonIdempotentAsync("/api/v1/capital/debt-offset", new
+        {
+            memberId = member.Id,
+            targetType = "TRADE_AR",
+            targetId = offsetInv!.Id,
+            amount = 200.00m,
+            businessDate = "2026-07-08",
+            boardResolutionRef = "BR-2026-AR-OFF",
+            reason = "Offset trade AR with CBU"
+        })).StatusCode);
+        var offsetVoidResp = await bkClient.PostJsonIdempotentAsync($"/api/v1/commercial/invoices/{offsetInv.Id}/void-request", new
+        {
+            businessDate = "2026-07-08",
+            reason = "Attempt void after CBU debt offset"
+        });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, offsetVoidResp.StatusCode);
+
+        // Parity remains strictly 0.00!
+        var parity = await bhClient.GetFromJsonAsync<FullParityReportDto>("/api/v1/accounting/parity");
+        Assert.True(parity!.TrialBalanceBalanced);
+        Assert.True(parity.AllSubledgersReconciled);
+    }
+
+    [Fact]
+    public async Task LoanPaymentReversalGuards_RejectsWrittenOffAndPreRestructurePayments_And_RestoresRebatedEarlyPayoff()
+    {
+        var db = await pg.CreateIsolatedDatabaseAsync("lnrevgd");
+        await using var factory = TestHostFactory.Create(db);
+        using var bhClient = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
+        using var bkClient = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
+
+        await bhClient.PostAsJsonAsync("/api/v1/auth/bootstrap-admin", new
+        {
+            username = "bh_lrg",
+            fullName = "Branch Head",
+            password = "StrongPassword123!",
+            role = CooperativeRoles.BranchHead
+        });
+        await bhClient.PostAsJsonAsync("/api/v1/auth/login", new { username = "bh_lrg", password = "StrongPassword123!" });
+        await TestHostFactory.CreateAndActivateStaffAsync(bhClient, bkClient, "bk_lrg", "Bookkeeper", "BookkeeperPass123!", CooperativeRoles.Bookkeeper);
+
+        var accounts = await TestHostFactory.CompleteOnboardingToLiveAsync(bhClient, bkClient);
+        var cash = accounts.Single(a => a.AccountCode == "CASH_ON_HAND");
+        Assert.Equal(HttpStatusCode.Created, (await bhClient.PostJsonIdempotentAsync("/api/v1/treasury/receipts", new
+        {
+            cashBankAccountId = cash.Id,
+            businessDate = "2026-01-05",
+            amount = 150_000.00m,
+            creditSystemRole = SystemAccountRoles.ReservesUndividedSurplus,
+            counterpartyName = "Liquidity",
+            description = "Seed cash"
+        })).StatusCode);
+
+        // Enable PRORATED_UNEARNED_REBATE and DUAL_WAIVER via dual control
+        var policies = await bhClient.GetFromJsonAsync<List<PolicyVersionDto>>("/api/v1/policies?domain=LOAN_PRODUCT");
+        var regPol = policies!.First(p => p.PolicyKey == "REGULAR_LOAN" && p.Status == "ACTIVE");
+        var regPayload = JsonSerializer.Deserialize<LoanProductPolicyPayload>(regPol.PayloadJson, new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+        var updatedPayload = regPayload with
+        {
+            EarlyPayoffMode = EarlyPayoffModes.ProratedUnearnedRebate,
+            AllowedRestructureArrearsModes = [RestructureArrearsModes.CashFirstOnly, RestructureArrearsModes.DualWaiver, RestructureArrearsModes.Capitalize],
+            MaxConcurrentActiveLoans = 5
+        };
+        var draftResp = await bkClient.PostAsJsonAsync("/api/v1/policies", new
+        {
+            policyDomain = "LOAN_PRODUCT",
+            policyKey = "REGULAR_LOAN",
+            effectiveFrom = "2026-01-01",
+            boardResolutionRef = "BR-2026-LRG-POL",
+            payload = updatedPayload
+        });
+        Assert.Equal(HttpStatusCode.Created, draftResp.StatusCode);
+        var draftId = (await draftResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("version").GetProperty("id").GetGuid();
+        Assert.Equal(HttpStatusCode.OK, (await bhClient.PostAsync($"/api/v1/policies/{draftId}/approve", null)).StatusCode);
+
+        var member = await (await bhClient.PostAsJsonAsync("/api/v1/members", new
+        {
+            memberCode = "DCP-LRG-01",
+            firstName = "Nestor",
+            lastName = "Ramos",
+            membershipType = MembershipTypes.Regular,
+            membershipStatus = MembershipStatuses.Active,
+            dateJoined = "2024-01-10"
+        })).Content.ReadFromJsonAsync<MemberSummaryDto>();
+
+        // 1. WRITTEN_OFF loan rejects payment reversal (422)
+        var loanWo = await (await bkClient.PostJsonIdempotentAsync("/api/v1/loans", new
+        {
+            memberId = member!.Id,
+            productCode = "REGULAR_LOAN",
+            principalAmount = 6_000.00m,
+            termMonths = 4,
+            purpose = "Write-off reversal guard",
+            applicationDate = "2026-01-10"
+        })).Content.ReadFromJsonAsync<LoanDto>();
+        Assert.Equal(HttpStatusCode.OK, (await bhClient.PostIdempotentAsync($"/api/v1/loans/{loanWo!.Id}/approve")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await bhClient.PostJsonIdempotentAsync($"/api/v1/loans/{loanWo.Id}/release", new
+        {
+            cashBankAccountId = cash.Id,
+            releaseDate = "2026-01-10",
+            cvRef = "CV-LRG-WO"
+        })).StatusCode);
+        var woPay = await (await bkClient.PostJsonIdempotentAsync($"/api/v1/loans/{loanWo.Id}/payments", new
+        {
+            cashBankAccountId = cash.Id,
+            businessDate = "2026-02-10",
+            amount = 1_620.00m,
+            orRef = "OR-LRG-WO-1"
+        })).Content.ReadFromJsonAsync<LoanPaymentDto>();
+        Assert.Equal(HttpStatusCode.OK, (await bhClient.PostJsonIdempotentAsync($"/api/v1/loans/{loanWo.Id}/write-off", new
+        {
+            businessDate = "2026-06-15",
+            boardResolutionRef = "BR-2026-LRG-WO",
+            reason = "Written off"
+        })).StatusCode);
+        var woRevResp = await bkClient.PostJsonIdempotentAsync($"/api/v1/loans/{loanWo.Id}/payments/{woPay!.Id}/reverse-request", new
+        {
+            businessDate = "2026-06-16",
+            reason = "Attempt reverse on written-off loan"
+        });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, woRevResp.StatusCode);
+
+        // 2. Pre-restructure v1 payment rejects reversal (422)
+        var loanRest = await (await bkClient.PostJsonIdempotentAsync("/api/v1/loans", new
+        {
+            memberId = member.Id,
+            productCode = "REGULAR_LOAN",
+            principalAmount = 8_000.00m,
+            termMonths = 4,
+            purpose = "Restructure v1 reversal guard",
+            applicationDate = "2026-01-10"
+        })).Content.ReadFromJsonAsync<LoanDto>();
+        Assert.Equal(HttpStatusCode.OK, (await bhClient.PostIdempotentAsync($"/api/v1/loans/{loanRest!.Id}/approve")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await bhClient.PostJsonIdempotentAsync($"/api/v1/loans/{loanRest.Id}/release", new
+        {
+            cashBankAccountId = cash.Id,
+            releaseDate = "2026-01-10",
+            cvRef = "CV-LRG-RS"
+        })).StatusCode);
+        var v1Pay = await (await bkClient.PostJsonIdempotentAsync($"/api/v1/loans/{loanRest.Id}/payments", new
+        {
+            cashBankAccountId = cash.Id,
+            businessDate = "2026-02-10",
+            amount = 2_160.00m,
+            orRef = "OR-LRG-RS-1"
+        })).Content.ReadFromJsonAsync<LoanPaymentDto>();
+        Assert.Equal(HttpStatusCode.Created, (await bhClient.PostJsonIdempotentAsync($"/api/v1/loans/{loanRest.Id}/restructure", new
+        {
+            restructureDate = "2026-06-15",
+            newTermMonths = 6,
+            boardResolutionRef = "BR-2026-LRG-RS",
+            reason = "Restructure with waiver",
+            arrearsMode = RestructureArrearsModes.DualWaiver
+        })).StatusCode);
+        var v1RevResp = await bkClient.PostJsonIdempotentAsync($"/api/v1/loans/{loanRest.Id}/payments/{v1Pay!.Id}/reverse-request", new
+        {
+            businessDate = "2026-06-16",
+            reason = "Attempt reverse superseded v1 payment"
+        });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, v1RevResp.StatusCode);
+
+        // 3. Reversing a rebated Early Full Payoff restores original interest_due AND RESTRUCTURED/ACTIVE status with 0.00 parity!
+        var schedBeforePayoff = await bhClient.GetFromJsonAsync<List<LoanInstallmentDto>>($"/api/v1/loans/{loanRest.Id}/schedule");
+        var totalInterestBefore = schedBeforePayoff!.Sum(i => i.InterestDue);
+        Assert.True(totalInterestBefore > 0m);
+
+        var payoffPayment = await (await bkClient.PostJsonIdempotentAsync($"/api/v1/loans/{loanRest.Id}/early-payoff", new
+        {
+            cashBankAccountId = cash.Id,
+            payoffDate = "2026-07-01",
+            orRef = "OR-LRG-PO-1"
+        })).Content.ReadFromJsonAsync<LoanPaymentDto>();
+        var paidOffLoan = await bhClient.GetFromJsonAsync<LoanDto>($"/api/v1/loans/{loanRest.Id}");
+        Assert.Equal(LoanStatuses.PaidOff, paidOffLoan!.Status);
+
+        Assert.Equal(HttpStatusCode.Created, (await bkClient.PostJsonIdempotentAsync($"/api/v1/loans/{loanRest.Id}/payments/{payoffPayment!.Id}/reverse-request", new
+        {
+            businessDate = "2026-07-02",
+            reason = "Check bounced on early payoff"
+        })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await bhClient.PostIdempotentAsync($"/api/v1/loans/{loanRest.Id}/payments/{payoffPayment.Id}/approve")).StatusCode);
+
+        var restoredLoan = await bhClient.GetFromJsonAsync<LoanDto>($"/api/v1/loans/{loanRest.Id}");
+        Assert.Equal(LoanStatuses.Restructured, restoredLoan!.Status);
+        var schedAfterRev = await bhClient.GetFromJsonAsync<List<LoanInstallmentDto>>($"/api/v1/loans/{loanRest.Id}/schedule");
+        Assert.Equal(totalInterestBefore, schedAfterRev!.Sum(i => i.InterestDue));
+
+        var parity = await bhClient.GetFromJsonAsync<FullParityReportDto>("/api/v1/accounting/parity");
+        Assert.True(parity!.TrialBalanceBalanced);
+        Assert.True(parity.AllSubledgersReconciled);
+    }
+
+    [Fact]
+    public async Task CapitalAdjustmentAndTreasuryBindingGuards_RejectCustomTreasuryGlAccount_And_FixedAssetOrNonZeroBinding()
+    {
+        var db = await pg.CreateIsolatedDatabaseAsync("capadjgd");
+        await using var factory = TestHostFactory.Create(db);
+        using var bhClient = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
+
+        await bhClient.PostAsJsonAsync("/api/v1/auth/bootstrap-admin", new
+        {
+            username = "bh_cag",
+            fullName = "Branch Head",
+            password = "StrongPassword123!",
+            role = CooperativeRoles.BranchHead
+        });
+        await bhClient.PostAsJsonAsync("/api/v1/auth/login", new { username = "bh_cag", password = "StrongPassword123!" });
+
+        await TestHostFactory.CompleteOnboardingToLiveAsync(bhClient);
+        var coa = await bhClient.GetFromJsonAsync<List<ChartAccountDto>>("/api/v1/accounting/coa");
+        var fixedAssets = coa!.Single(c => c.SystemRole == SystemAccountRoles.FixedAssets);
+
+        // 1. Binding a Treasury account to Fixed Assets (13110) MUST be rejected (422)!
+        var badBankBind = await bhClient.PostAsJsonAsync("/api/v1/treasury/accounts", new
+        {
+            accountCode = "BANK_BAD_FA",
+            accountName = "Invalid Fixed Asset Bank",
+            accountKind = "BANK",
+            glAccountId = fixedAssets.Id
+        });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, badBankBind.StatusCode);
+
+        // 2. Create a clean custom Bank GL account + custom Treasury Bank account bound to it
+        var customGl = await (await bhClient.PostAsJsonAsync("/api/v1/accounting/coa", new
+        {
+            accountCode = "11155",
+            legacyAccountCode = "1055",
+            accountTitle = "Cash in Bank - LandBank Tagbilaran",
+            accountType = "ASSET",
+            normalBalance = "DEBIT"
+        })).Content.ReadFromJsonAsync<ChartAccountDto>();
+        Assert.Equal(HttpStatusCode.Created, (await bhClient.PostAsJsonAsync("/api/v1/treasury/accounts", new
+        {
+            accountCode = "BANK_LANDBANK",
+            accountName = "LandBank Tagbilaran",
+            accountKind = "BANK",
+            bankName = "Land Bank of the Philippines",
+            glAccountId = customGl!.Id
+        })).StatusCode);
+
+        var member = await (await bhClient.PostAsJsonAsync("/api/v1/members", new
+        {
+            memberCode = "DCP-CAG-01",
+            firstName = "Celia",
+            lastName = "Diaz",
+            membershipType = MembershipTypes.Regular,
+            membershipStatus = MembershipStatuses.Active,
+            dateJoined = "2024-01-10"
+        })).Content.ReadFromJsonAsync<MemberSummaryDto>();
+
+        // 3. Capital adjustment targeting custom Treasury-bound bank GL account MUST be rejected (422)!
+        var adjResp = await bhClient.PostJsonIdempotentAsync("/api/v1/capital/adjustments", new
+        {
+            memberId = member!.Id,
+            accountType = CapitalAccountTypes.Cbu,
+            businessDate = "2026-07-10",
+            direction = "CREDIT",
+            amount = 1_000.00m,
+            counterAccountId = customGl.Id,
+            boardResolutionRef = "BR-2026-ADJ-BLOCK",
+            reason = "Should not allow direct adjustment against custom Treasury bank GL"
+        });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, adjResp.StatusCode);
+    }
+
+    [Fact]
+    public async Task PrivilegeEscalationDefense_BranchHeadCannotEscalateSelf_CreateSystemAdmin_Or_ModifySystemAdmin()
+    {
+        var db = await pg.CreateIsolatedDatabaseAsync("privesc");
+        await using var factory = TestHostFactory.Create(db);
+        using var sysAdminClient = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
+        using var bhClient = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
+
+        Assert.Equal(HttpStatusCode.Created, (await sysAdminClient.PostAsJsonAsync("/api/v1/auth/bootstrap-admin", new
+        {
+            username = "sysadmin_root",
+            fullName = "System Administrator",
+            password = "StrongPassword123!",
+            role = CooperativeRoles.SystemAdmin
+        })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await sysAdminClient.PostAsJsonAsync("/api/v1/auth/login", new
+        {
+            username = "sysadmin_root",
+            password = "StrongPassword123!"
+        })).StatusCode);
+
+        await TestHostFactory.CreateAndActivateStaffAsync(
+            sysAdminClient, bhClient, "bh_local", "Local Branch Head", "BranchHeadPass123!", CooperativeRoles.BranchHead);
+
+        var users = await sysAdminClient.GetFromJsonAsync<List<StaffUserDto>>("/api/v1/platform/users");
+        var sysAdminUser = users!.Single(u => u.Username == "sysadmin_root");
+        var bhUser = users!.Single(u => u.Username == "bh_local");
+
+        // 1. BranchHead CANNOT escalate self to SystemAdmin (403)
+        Assert.Equal(HttpStatusCode.Forbidden, (await bhClient.PutAsJsonAsync($"/api/v1/platform/users/{bhUser.Id}", new
+        {
+            fullName = "Local Branch Head",
+            role = CooperativeRoles.SystemAdmin,
+            isActive = true
+        })).StatusCode);
+
+        // 2. BranchHead CANNOT create a new SystemAdmin (403)
+        Assert.Equal(HttpStatusCode.Forbidden, (await bhClient.PostAsJsonAsync("/api/v1/platform/users", new
+        {
+            username = "rogue_admin",
+            fullName = "Rogue Admin",
+            password = "StrongPassword123!",
+            role = CooperativeRoles.SystemAdmin
+        })).StatusCode);
+
+        // 3. BranchHead CANNOT deactivate, unlock, reset password, or reset MFA on an existing SystemAdmin (403)
+        Assert.Equal(HttpStatusCode.Forbidden, (await bhClient.PutAsJsonAsync($"/api/v1/platform/users/{sysAdminUser.Id}", new
+        {
+            fullName = "System Administrator",
+            role = CooperativeRoles.SystemAdmin,
+            isActive = false
+        })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await bhClient.PostAsync($"/api/v1/platform/users/{sysAdminUser.Id}/unlock", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await bhClient.PostAsJsonAsync($"/api/v1/platform/users/{sysAdminUser.Id}/reset-password", new
+        {
+            temporaryPassword = "HijackPassword123!"
+        })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await bhClient.PostAsJsonAsync($"/api/v1/platform/users/{sysAdminUser.Id}/reset-mfa", new
+        {
+            reason = "Attempted MFA strip on SystemAdmin"
+        })).StatusCode);
+    }
+
+    [Fact]
+    public async Task RoleAccessControlMatrix_BlocksUnauthorizedExports_And_BankReconciliation()
+    {
+        var db = await pg.CreateIsolatedDatabaseAsync("rbacmat");
+        await using var factory = TestHostFactory.Create(db);
+        using var bhClient = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
+        using var salesClient = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
+        using var cashierClient = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
+
+        await bhClient.PostAsJsonAsync("/api/v1/auth/bootstrap-admin", new
+        {
+            username = "bh_rm",
+            fullName = "Branch Head",
+            password = "StrongPassword123!",
+            role = CooperativeRoles.BranchHead
+        });
+        await bhClient.PostAsJsonAsync("/api/v1/auth/login", new { username = "bh_rm", password = "StrongPassword123!" });
+        await TestHostFactory.CreateAndActivateStaffAsync(bhClient, salesClient, "sales_rm", "Sales Clerk", "SalesClerkPass123!", CooperativeRoles.SalesClerk);
+        await TestHostFactory.CreateAndActivateStaffAsync(bhClient, cashierClient, "cash_rm", "Cashier", "CashierPass123!", CooperativeRoles.Cashier);
+
+        await TestHostFactory.CompleteOnboardingToLiveAsync(bhClient);
+
+        // SalesClerk MUST receive 403 on /exports/patronage.csv
+        Assert.Equal(HttpStatusCode.Forbidden, (await salesClient.GetAsync("/api/v1/exports/patronage.csv?fiscalYear=2026")).StatusCode);
+        // Cashier MUST receive 403 on /exports/loans-aging.csv and /treasury/bank-reconciliations
+        Assert.Equal(HttpStatusCode.Forbidden, (await cashierClient.GetAsync("/api/v1/exports/loans-aging.csv")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await cashierClient.GetAsync("/api/v1/treasury/bank-reconciliations")).StatusCode);
+    }
+
+    [Fact]
+    public async Task FiscalPeriodLockGuards_RequireIdempotencyKey_And_LiveOperations()
+    {
+        var db = await pg.CreateIsolatedDatabaseAsync("pergd");
+        await using var factory = TestHostFactory.Create(db);
+        using var bhClient = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
+
+        await bhClient.PostAsJsonAsync("/api/v1/auth/bootstrap-admin", new
+        {
+            username = "bh_pg",
+            fullName = "Branch Head",
+            password = "StrongPassword123!",
+            role = CooperativeRoles.BranchHead
+        });
+        await bhClient.PostAsJsonAsync("/api/v1/auth/login", new { username = "bh_pg", password = "StrongPassword123!" });
+
+        // 1. Missing Idempotency-Key MUST return 400 BadRequest!
+        var noIdemResp = await bhClient.PostAsJsonAsync("/api/v1/accounting/periods/close-request", new
+        {
+            periodYear = 2026,
+            periodMonth = 5,
+            notes = "No idempotency header"
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, noIdemResp.StatusCode);
+
+        // 2. With Idempotency-Key BEFORE LIVE_OPERATIONS MUST return 422 (onboarding gate)!
+        var preLiveResp = await bhClient.PostJsonIdempotentAsync("/api/v1/accounting/periods/close-request", new
+        {
+            periodYear = 2026,
+            periodMonth = 5,
+            notes = "Pre-live attempt"
+        });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, preLiveResp.StatusCode);
+    }
+
+    [Fact]
+    public async Task PenaltyDedupTotalBalanceMonthly_BankReconAsOfStatementDate_And_SavingsRetentionHold()
+    {
+        var db = await pg.CreateIsolatedDatabaseAsync("penhold");
+        await using var factory = TestHostFactory.Create(db);
+        using var bhClient = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
+
+        await bhClient.PostAsJsonAsync("/api/v1/auth/bootstrap-admin", new
+        {
+            username = "bh_pen",
+            fullName = "Branch Head",
+            password = "StrongPassword123!",
+            role = CooperativeRoles.BranchHead
+        });
+        await bhClient.PostAsJsonAsync("/api/v1/auth/login", new { username = "bh_pen", password = "StrongPassword123!" });
+
+        var accounts = await TestHostFactory.CompleteOnboardingToLiveAsync(bhClient);
+        var cash = accounts.Single(a => a.AccountCode == "CASH_ON_HAND");
+        var bank = accounts.Single(a => a.AccountCode == "BANK_GENERAL");
+
+        Assert.Equal(HttpStatusCode.Created, (await bhClient.PostJsonIdempotentAsync("/api/v1/treasury/receipts", new
+        {
+            cashBankAccountId = cash.Id,
+            businessDate = "2026-01-05",
+            amount = 100_000.00m,
+            creditSystemRole = SystemAccountRoles.ReservesUndividedSurplus,
+            counterpartyName = "Seed",
+            description = "Seed cash"
+        })).StatusCode);
+
+        // 1. Bank reconciliation GL balance MUST be computed as of statementDate (ignoring August deposit!)
+        Assert.Equal(HttpStatusCode.Created, (await bhClient.PostJsonIdempotentAsync("/api/v1/treasury/transfers", new
+        {
+            fromAccountId = cash.Id,
+            toAccountId = bank.Id,
+            businessDate = "2026-07-10",
+            amount = 10_000.00m,
+            remarks = "July bank deposit"
+        })).StatusCode);
+        Assert.Equal(HttpStatusCode.Created, (await bhClient.PostJsonIdempotentAsync("/api/v1/treasury/transfers", new
+        {
+            fromAccountId = cash.Id,
+            toAccountId = bank.Id,
+            businessDate = "2026-08-05",
+            amount = 5_000.00m,
+            remarks = "August bank deposit after statement cutoff"
+        })).StatusCode);
+
+        var recon = await (await bhClient.PostAsJsonAsync("/api/v1/treasury/bank-reconciliations", new
+        {
+            cashBankAccountId = bank.Id,
+            statementDate = "2026-07-31",
+            bankStatementBalance = 10_000.00m,
+            depositsInTransit = 0.00m,
+            outstandingChecks = 0.00m,
+            notes = "July 31 cutoff excludes Aug 5 transfer"
+        })).Content.ReadFromJsonAsync<BankReconciliationDto>();
+        Assert.Equal(10_000.00m, recon!.GlBookBalance);
+        Assert.Equal(0.00m, recon.VarianceAmount);
+
+        // 2. Configure REGULAR_LOAN with TOTAL_REMAINING_BALANCE + MONTHLY maturity penalty AND HOLD_UNTIL_LOAN_PAID_OFF savings retention!
+        var policies = await bhClient.GetFromJsonAsync<List<PolicyVersionDto>>("/api/v1/policies?domain=LOAN_PRODUCT");
+        var regPol = policies!.First(p => p.PolicyKey == "REGULAR_LOAN" && p.Status == "ACTIVE");
+        var regPayload = JsonSerializer.Deserialize<LoanProductPolicyPayload>(regPol.PayloadJson, new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+        var updatedPayload = regPayload with
+        {
+            MaturityPenaltyBase = MaturityPenaltyBases.TotalRemainingBalance,
+            MaturityPenaltyFrequency = MaturityPenaltyFrequencies.Monthly,
+            SavingsRetentionHoldMode = SavingsRetentionHoldModes.HoldUntilLoanPaidOff
+        };
+        Assert.Equal(HttpStatusCode.Created, (await bhClient.PostAsJsonAsync("/api/v1/policies", new
+        {
+            policyDomain = "LOAN_PRODUCT",
+            policyKey = "REGULAR_LOAN",
+            effectiveFrom = "2026-01-01",
+            boardResolutionRef = "BR-2026-PEN-POL",
+            payload = updatedPayload
+        })).StatusCode);
+
+        var member = await (await bhClient.PostAsJsonAsync("/api/v1/members", new
+        {
+            memberCode = "DCP-PEN-01",
+            firstName = "Dante",
+            lastName = "Aquino",
+            membershipType = MembershipTypes.Regular,
+            membershipStatus = MembershipStatuses.Active,
+            dateJoined = "2024-01-10"
+        })).Content.ReadFromJsonAsync<MemberSummaryDto>();
+
+        var loan = await (await bhClient.PostJsonIdempotentAsync("/api/v1/loans", new
+        {
+            memberId = member!.Id,
+            productCode = "REGULAR_LOAN",
+            principalAmount = 10_000.00m,
+            termMonths = 3,
+            purpose = "Penalty dedup & savings hold test",
+            applicationDate = "2026-01-10"
+        })).Content.ReadFromJsonAsync<LoanDto>();
+        Assert.Equal(HttpStatusCode.OK, (await bhClient.PostIdempotentAsync($"/api/v1/loans/{loan!.Id}/approve")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await bhClient.PostJsonIdempotentAsync($"/api/v1/loans/{loan.Id}/release", new
+        {
+            cashBankAccountId = cash.Id,
+            releaseDate = "2026-01-10",
+            cvRef = "CV-PEN-01"
+        })).StatusCode);
+
+        // 3. SavingsRetentionHoldMode == HOLD_UNTIL_LOAN_PAID_OFF blocks withdrawing the PHP 50.00 held savings retention while loan is ACTIVE!
+        var blockedSavWd = await bhClient.PostJsonIdempotentAsync("/api/v1/capital/withdrawals", new
+        {
+            memberId = member.Id,
+            accountType = CapitalAccountTypes.Savings,
+            cashBankAccountId = cash.Id,
+            businessDate = "2026-02-01",
+            amount = 50.00m,
+            reason = "Attempt withdraw held savings retention while loan active"
+        });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, blockedSavWd.StatusCode);
+
+        // 4. GeneratePenaltySuggestionsAsync under TOTAL_REMAINING_BALANCE + MONTHLY: 1st run creates 1 suggestion, 2nd same-month run creates 0 duplicates!
+        var gen1 = await (await bhClient.PostAsJsonAsync("/api/v1/loans/servicing/penalties/generate", new { asOfDate = "2026-06-15" }))
+            .Content.ReadFromJsonAsync<List<PenaltyReviewDto>>();
+        Assert.Single(gen1!);
+        var gen2 = await (await bhClient.PostAsJsonAsync("/api/v1/loans/servicing/penalties/generate", new { asOfDate = "2026-06-20" }))
+            .Content.ReadFromJsonAsync<List<PenaltyReviewDto>>();
+        Assert.Empty(gen2!);
     }
 
     private static string Build25ColMembersCsv(int startIndex, int endIndex)

@@ -129,6 +129,12 @@ public interface IMemberLoanObligationLookup
     Task<decimal> GetMemberHeldSavingsRetentionAmountAsync(Guid memberId, CancellationToken cancellationToken);
 }
 
+public sealed record LoanDebtOffsetAllocationResult(
+    LoanDto UpdatedLoan,
+    decimal PenaltyApplied,
+    decimal InterestApplied,
+    decimal PrincipalApplied);
+
 public interface ILendingService
 {
     Task<LoanDto> ApplyLoanAsync(ApplyLoanCommand command, CancellationToken cancellationToken);
@@ -144,7 +150,7 @@ public interface ILendingService
     Task<LoanPaymentReversalRequestDto> RequestLoanPaymentReversalAsync(Guid loanId, Guid paymentId, DateOnly businessDate, string reason, CancellationToken cancellationToken);
     Task<LoanPaymentReversalRequestDto> ApproveLoanPaymentReversalAsync(Guid loanId, Guid paymentId, CancellationToken cancellationToken);
     Task<IReadOnlyList<LoanPaymentReversalRequestDto>> ListLoanPaymentReversalsAsync(string? status, CancellationToken cancellationToken);
-    Task<(LoanDto UpdatedLoan, decimal PrincipalApplied)> ApplyCapitalDebtOffsetInActiveTxAsync(Guid loanId, decimal offsetAmount, CancellationToken cancellationToken);
+    Task<LoanDebtOffsetAllocationResult> ApplyCapitalDebtOffsetInActiveTxAsync(Guid loanId, decimal offsetAmount, DateOnly businessDate, CancellationToken cancellationToken);
     Task<LoanDto> PostOpeningLoanInActiveTxAsync(
         Guid memberId,
         string loanNo,

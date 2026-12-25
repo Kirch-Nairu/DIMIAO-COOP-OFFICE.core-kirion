@@ -103,8 +103,16 @@ public sealed class CommercialPatronageModuleInstaller : IModuleInstaller
                 allow_price_override BOOLEAN NOT NULL DEFAULT FALSE
             );
 
-            ALTER TABLE commercial.catalog_items ADD COLUMN IF NOT EXISTS allow_price_override BOOLEAN NOT NULL DEFAULT FALSE;
-            UPDATE commercial.catalog_items SET allow_price_override = TRUE WHERE item_category = 'SERVICE' AND allow_price_override = FALSE;
+            DO $$
+            BEGIN
+                IF NOT EXISTS (
+                    SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'commercial' AND table_name = 'catalog_items' AND column_name = 'allow_price_override'
+                ) THEN
+                    ALTER TABLE commercial.catalog_items ADD COLUMN allow_price_override BOOLEAN NOT NULL DEFAULT FALSE;
+                    UPDATE commercial.catalog_items SET allow_price_override = TRUE WHERE item_category = 'SERVICE';
+                END IF;
+            END $$;
 
             CREATE TABLE IF NOT EXISTS commercial.patronage_invoices (
                 id UUID PRIMARY KEY,

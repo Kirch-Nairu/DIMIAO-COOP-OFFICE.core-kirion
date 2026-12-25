@@ -222,7 +222,6 @@ public sealed class CooperativeExportService(
     public async Task<(string FileName, byte[] Bytes)> ExportPatronageCsvAsync(int? fiscalYear, CancellationToken cancellationToken)
     {
         actorContext.RequireRole(
-            CooperativeRoles.SalesClerk,
             CooperativeRoles.Bookkeeper,
             CooperativeRoles.BranchHead,
             CooperativeRoles.AuditOversight,
@@ -258,7 +257,9 @@ public sealed class CooperativeExportService(
     {
         if (string.IsNullOrEmpty(value)) return string.Empty;
         var v = value;
-        if (v.Length > 0 && (v[0] is '=' or '+' or '-' or '@' or '\t' or '\r'))
+        var trimmed = v.TrimStart();
+        if (v[0] is '=' or '+' or '-' or '@' or '\t' or '\r' or '\n' ||
+            (trimmed.Length > 0 && trimmed[0] is '=' or '+' or '-' or '@'))
         {
             v = "'" + v;
         }

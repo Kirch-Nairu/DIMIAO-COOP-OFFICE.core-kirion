@@ -225,7 +225,7 @@ public interface IAccountingGlService
     Task<JournalEntryDto> PostOperationalEntryInActiveTxAsync(PostJournalCommand command, CancellationToken cancellationToken);
     Task<JournalEntryDto> ReverseJournalEntryInActiveTxAsync(Guid originalJournalEntryId, DateOnly businessDate, string reason, CancellationToken cancellationToken);
     Task<decimal> GetPostedAccountNetBalanceByRoleAsync(string systemRole, CancellationToken cancellationToken);
-    Task<decimal> GetPostedAccountNetBalanceByIdAsync(Guid accountId, CancellationToken cancellationToken);
+    Task<decimal> GetPostedAccountNetBalanceByIdAsync(Guid accountId, CancellationToken cancellationToken, DateOnly? asOfDate = null);
     Task<TrialBalanceReportDto> GetTrialBalanceAsync(CancellationToken cancellationToken);
     Task<TrialBalanceReportDto> GetTrialBalanceAsync(DateOnly? asOfDate, DateOnly? fromDate, DateOnly? toDate, CancellationToken cancellationToken);
     Task<FinancialConditionStatementDto> GetFinancialConditionAsync(DateOnly asOfDate, CancellationToken cancellationToken);

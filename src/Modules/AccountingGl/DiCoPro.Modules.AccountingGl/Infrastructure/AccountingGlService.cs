@@ -607,15 +607,21 @@ public sealed class AccountingGlService(
         return normal == "DEBIT" ? dr - cr : cr - dr;
     }
 
-    public async Task<decimal> GetPostedAccountNetBalanceByIdAsync(Guid accountId, CancellationToken cancellationToken)
+    public async Task<decimal> GetPostedAccountNetBalanceByIdAsync(Guid accountId, CancellationToken cancellationToken, DateOnly? asOfDate = null)
     {
         await unitOfWork.OpenAsync(cancellationToken);
         await using var cmd = unitOfWork.Connection.CreateCommand();
         cmd.Transaction = unitOfWork.CurrentTransaction;
         cmd.CommandText = """
             SELECT a.normal_balance,
-                   COALESCE(SUM(CASE WHEN j.status IN ('POSTED', 'REVERSED') THEN l.debit ELSE 0 END), 0),
-                   COALESCE(SUM(CASE WHEN j.status IN ('POSTED', 'REVERSED') THEN l.credit ELSE 0 END), 0)
+                   COALESCE(SUM(CASE
+                       WHEN j.status IN ('POSTED', 'REVERSED')
+                            AND (@asOf IS NULL OR j.business_date <= @asOf)
+                       THEN l.debit ELSE 0 END), 0),
+                   COALESCE(SUM(CASE
+                       WHEN j.status IN ('POSTED', 'REVERSED')
+                            AND (@asOf IS NULL OR j.business_date <= @asOf)
+                       THEN l.credit ELSE 0 END), 0)
             FROM accounting.chart_of_accounts a
             LEFT JOIN accounting.journal_lines l ON l.account_id = a.id
             LEFT JOIN accounting.journal_entries j ON j.id = l.journal_entry_id
@@ -623,6 +629,7 @@ public sealed class AccountingGlService(
             GROUP BY a.normal_balance;
             """;
         cmd.Parameters.AddWithValue("id", accountId);
+        cmd.Parameters.Add(new NpgsqlParameter("asOf", NpgsqlTypes.NpgsqlDbType.Date) { Value = asOfDate.HasValue ? asOfDate.Value : DBNull.Value });
 
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
@@ -1009,6 +1016,7 @@ public sealed class AccountingGlService(
     public async Task<FiscalPeriodDto> RequestClosePeriodAsync(int periodYear, int periodMonth, string? notes, CancellationToken cancellationToken)
     {
         var actor = actorContext.RequireRole(CooperativeRoles.Bookkeeper, CooperativeRoles.BranchHead, CooperativeRoles.SystemAdmin);
+        await tenancyService.RequireLiveOrPilotAllowedAsync(allowPilot: false, cancellationToken);
         if (periodYear < 2000 || periodYear > 2100 || periodMonth < 1 || periodMonth > 12)
             throw new DomainRuleException("INVALID_FISCAL_PERIOD", $"Invalid fiscal period {periodYear:D4}-{periodMonth:D2}.");
 
@@ -1071,6 +1079,7 @@ public sealed class AccountingGlService(
     public async Task<FiscalPeriodDto> ApproveClosePeriodAsync(Guid periodId, CancellationToken cancellationToken)
     {
         var approver = actorContext.RequireRole(CooperativeRoles.Bookkeeper, CooperativeRoles.BranchHead, CooperativeRoles.SystemAdmin);
+        await tenancyService.RequireLiveOrPilotAllowedAsync(allowPilot: false, cancellationToken);
         await unitOfWork.BeginTransactionAsync(cancellationToken);
         try
         {

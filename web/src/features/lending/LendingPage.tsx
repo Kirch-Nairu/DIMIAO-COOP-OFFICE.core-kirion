@@ -333,7 +333,7 @@ export function LendingPage({ userRole }: { userRole: string }) {
       }),
     onSuccess: (l) => {
       qc.invalidateQueries({ queryKey: ['loans-list'] });
-      qc.invalidateQueries({ queryKey: ['dash-loans'] });
+      qc.invalidateQueries({ queryKey: ['dashboard-summary'] });
       setNotice({ tone: 'success', text: `Approved ${l.loanNo}. Select a Treasury account to release net proceeds.` });
     },
     onError: (e: Error) => setNotice({ tone: 'error', text: e.message }),
@@ -575,7 +575,7 @@ export function LendingPage({ userRole }: { userRole: string }) {
       }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['loans-penalties'] });
-      qc.invalidateQueries({ queryKey: ['dash-penalties'] });
+      qc.invalidateQueries({ queryKey: ['dashboard-summary'] });
       setNotice({ tone: 'info', text: 'Generated suggested penalty review queue (zero silent auto-posting).' });
     },
     onError: (e: Error) => setNotice({ tone: 'error', text: e.message }),
@@ -591,7 +591,7 @@ export function LendingPage({ userRole }: { userRole: string }) {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['loans-penalties'] });
       qc.invalidateQueries({ queryKey: ['loans-past-due'] });
-      qc.invalidateQueries({ queryKey: ['dash-penalties'] });
+      qc.invalidateQueries({ queryKey: ['dashboard-summary'] });
       setNotice({ tone: 'success', text: 'Penalty review decision recorded.' });
     },
     onError: (e: Error) => setNotice({ tone: 'error', text: e.message }),
@@ -607,13 +607,15 @@ export function LendingPage({ userRole }: { userRole: string }) {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <a
-            href="/api/v1/exports/loans-aging.csv"
-            download
-            className="inline-flex items-center gap-1.5 rounded border border-[#1E3A5F] px-3 py-2 text-xs font-semibold text-[#1E3A5F] hover:bg-[#EEF4FA]"
-          >
-            Export Loans Aging CSV
-          </a>
+          {hasRole(userRole, [ROLES.LoanOfficer, ROLES.Bookkeeper, ROLES.BranchHead, ROLES.AuditOversight, ROLES.SystemAdmin]) ? (
+            <a
+              href="/api/v1/exports/loans-aging.csv"
+              download
+              className="inline-flex items-center gap-1.5 rounded border border-[#1E3A5F] px-3 py-2 text-xs font-semibold text-[#1E3A5F] hover:bg-[#EEF4FA]"
+            >
+              Export Loans Aging CSV
+            </a>
+          ) : null}
           <button
             type="button"
             onClick={() => setShowApply((prev) => !prev)}

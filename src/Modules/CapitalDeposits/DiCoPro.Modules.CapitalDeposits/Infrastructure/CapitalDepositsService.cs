@@ -409,6 +409,7 @@ public sealed class CapitalDepositsService(
         var actor = actorContext.RequireRole(CooperativeRoles.BranchHead, CooperativeRoles.Bookkeeper, CooperativeRoles.SystemAdmin);
         await tenancyService.RequireLiveOrPilotAllowedAsync(allowPilot: false, cancellationToken);
         var normalizedType = NormalizeAccountType(accountType);
+        await tenancyService.RequireModuleEnabledAsync(normalizedType == CapitalAccountTypes.Cbu ? "CbuShareCapital" : "Savings", cancellationToken);
         var dir = (direction ?? string.Empty).Trim().ToUpperInvariant();
         if (dir is not ("CREDIT" or "DEBIT"))
         {
@@ -442,6 +443,11 @@ public sealed class CapitalDepositsService(
                 or SystemAccountRoles.MembersShareCapital or SystemAccountRoles.MembersSavingsDeposits)
             {
                 throw new DomainRuleException("CONTROL_ACCOUNT_PROTECTED", $"Cannot use protected control account '{counterAcct.AccountTitle}' as direct adjustment counter-account.");
+            }
+
+            if (await treasuryService.IsGlAccountBoundToTreasuryAsync(counterAcct.Id, cancellationToken))
+            {
+                throw new DomainRuleException("CONTROL_ACCOUNT_PROTECTED", $"Cannot use Treasury-bound Cash/Bank GL account '{counterAcct.AccountCode} — {counterAcct.AccountTitle}' as a direct capital adjustment counter-account.");
             }
 
             var (accountId, currentBalance) = await EnsureAndLockAccountAsync(memberId, normalizedType, cancellationToken);
@@ -536,6 +542,7 @@ public sealed class CapitalDepositsService(
         try
         {
             var orig = await GetLedgerEntryByIdAsync(entryId, cancellationToken);
+            await tenancyService.RequireModuleEnabledAsync(orig.AccountType == CapitalAccountTypes.Cbu ? "CbuShareCapital" : "Savings", cancellationToken);
             if (orig.EntryType != "DEPOSIT")
             {
                 throw new DomainRuleException("ONLY_DEPOSIT_REVERSIBLE", $"Ledger entry '{orig.ReferenceNo}' is type '{orig.EntryType}'; only DEPOSIT entries can be reversed via this workflow.");
@@ -623,6 +630,7 @@ public sealed class CapitalDepositsService(
             }
 
             var orig = await GetLedgerEntryByIdAsync(entryId, cancellationToken);
+            await tenancyService.RequireModuleEnabledAsync(orig.AccountType == CapitalAccountTypes.Cbu ? "CbuShareCapital" : "Savings", cancellationToken);
             var member = await membershipService.GetMemberSummaryByIdAsync(orig.MemberId, cancellationToken);
 
             // Canonical lock order: Capital -> Treasury -> GL
@@ -774,7 +782,7 @@ public sealed class CapitalDepositsService(
 
         if (accountType == CapitalAccountTypes.Cbu)
         {
-            // Q1 RA 9520 Share Capital Protection & Mandatory Debt Offset
+            // RA 9520 Share Capital protection and mandatory debt offset before cash release
             var isTerminated = member.MembershipStatus is MembershipStatuses.Withdrawn or MembershipStatuses.Deceased;
             if (!isTerminated)
             {
@@ -805,7 +813,7 @@ public sealed class CapitalDepositsService(
         }
         else if (accountType == CapitalAccountTypes.Savings)
         {
-            // Q6 Configurable Savings Retention Hold Mode
+            // Configurable Savings Retention hold enforcement while active loans remain unpaid
             var heldSavings = await loanObligationLookup.GetMemberHeldSavingsRetentionAmountAsync(member.Id, cancellationToken);
             if (heldSavings > 0m && currentBalance - amount < heldSavings)
             {

@@ -622,13 +622,13 @@ function AuthenticatedWorkspace() {
               }
             />
             <Route path="/members" element={<MembershipPage userRole={user.role} />} />
-            <Route path="/capital" element={<CapitalDepositsPage />} />
+            <Route path="/capital" element={<CapitalDepositsPage userRole={user.role} />} />
             <Route path="/lending" element={<LendingPage userRole={user.role} />} />
-            <Route path="/commercial" element={<CommercialDocumentsPage />} />
-            <Route path="/treasury" element={<TreasuryPage />} />
-            <Route path="/accounting" element={<AccountingPage onboardingState={office?.onboardingState} />} />
-            <Route path="/policies" element={<PolicyDashboardPage onboardingState={office?.onboardingState} />} />
-            <Route path="/staff" element={<StaffRolesPage userRole={user.role} />} />
+            <Route path="/commercial" element={<CommercialDocumentsPage userRole={user.role} />} />
+            <Route path="/treasury" element={<TreasuryPage userRole={user.role} />} />
+            <Route path="/accounting" element={<AccountingPage onboardingState={office?.onboardingState} userRole={user.role} />} />
+            <Route path="/policies" element={<PolicyDashboardPage onboardingState={office?.onboardingState} userRole={user.role} />} />
+            <Route path="/staff" element={<StaffRolesPage userRole={user.role} currentUsername={user.username} />} />
             <Route path="/audit" element={<AuditTrailPage userRole={user.role} />} />
             <Route path="/admin/system" element={<SystemAdminPage userRole={user.role} />} />
             <Route

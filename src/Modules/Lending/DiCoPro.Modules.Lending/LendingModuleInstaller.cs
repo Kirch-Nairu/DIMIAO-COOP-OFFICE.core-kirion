@@ -231,8 +231,11 @@ public sealed class LendingModuleInstaller : IModuleInstaller
                 installment_id UUID NOT NULL REFERENCES lending.loan_installments(id),
                 penalty_paid NUMERIC(14,2) NOT NULL DEFAULT 0,
                 interest_paid NUMERIC(14,2) NOT NULL DEFAULT 0,
+                interest_rebated NUMERIC(14,2) NOT NULL DEFAULT 0,
                 principal_paid NUMERIC(14,2) NOT NULL DEFAULT 0
             );
+
+            ALTER TABLE lending.loan_payment_allocations ADD COLUMN IF NOT EXISTS interest_rebated NUMERIC(14,2) NOT NULL DEFAULT 0;
 
             CREATE TABLE IF NOT EXISTS lending.loan_penalty_reviews (
                 id UUID PRIMARY KEY,

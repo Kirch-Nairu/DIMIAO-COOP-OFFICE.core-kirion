@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowDownCircle, ArrowUpCircle, CheckCircle2, RotateCcw, Users, Wallet, XCircle } from 'lucide-react';
 import { apiRequest, createIdempotencyKey, formatPhp, getManilaBusinessDate } from '../../shared/apiClient';
 import { EmptyState, MemberAutocomplete, ModalDialog, NoticeBanner, StatusBadge } from '../../shared/components';
-import { formatStatusLabel } from '../../shared/coopLabels';
+import { formatStatusLabel, hasRole, ROLES } from '../../shared/coopLabels';
 
 interface MemberSummary {
   id: string;
@@ -70,8 +70,10 @@ interface CapitalReversalRequest {
   status: string;
 }
 
-export function CapitalDepositsPage() {
+export function CapitalDepositsPage({ userRole }: { userRole?: string }) {
   const qc = useQueryClient();
+  const canApproveCapital = hasRole(userRole, [ROLES.Bookkeeper, ROLES.BranchHead, ROLES.SystemAdmin]);
+  const canExportCapital = hasRole(userRole, [ROLES.Cashier, ROLES.Bookkeeper, ROLES.BranchHead, ROLES.AuditOversight, ROLES.SystemAdmin]);
   const [memberId, setMemberId] = useState('');
   const [selectedMemberLabel, setSelectedMemberLabel] = useState('');
   const [activeTab, setActiveTab] = useState<'deposit' | 'withdrawal'>('deposit');
@@ -96,6 +98,7 @@ export function CapitalDepositsPage() {
   const [reverseTarget, setReverseTarget] = useState<CapitalLedgerEntry | null>(null);
   const [reverseReason, setReverseReason] = useState('');
   const [reverseDate, setReverseDate] = useState(getManilaBusinessDate());
+  const [reverseIdemKey, setReverseIdemKey] = useState(() => createIdempotencyKey());
 
   // All-members balances toggle & search
   const [showAllBalances, setShowAllBalances] = useState(false);
@@ -189,7 +192,7 @@ export function CapitalDepositsPage() {
       qc.invalidateQueries({ queryKey: ['capital-member-accounts', memberId] });
       qc.invalidateQueries({ queryKey: ['capital-member-ledger', memberId] });
       qc.invalidateQueries({ queryKey: ['capital-treasury'] });
-      qc.invalidateQueries({ queryKey: ['dash-parity'] });
+      qc.invalidateQueries({ queryKey: ['dashboard-summary'] });
       setNotice({ tone: 'success', text: `Recorded ${formatStatusLabel(accountType)} deposit and posted balanced GL entry.` });
     },
     onError: (e: Error) => setNotice({ tone: 'error', text: e.message }),
@@ -226,7 +229,7 @@ export function CapitalDepositsPage() {
       qc.invalidateQueries({ queryKey: ['capital-withdrawals'] });
       qc.invalidateQueries({ queryKey: ['capital-member-accounts', memberId] });
       qc.invalidateQueries({ queryKey: ['capital-member-ledger', memberId] });
-      qc.invalidateQueries({ queryKey: ['dash-withdrawals'] });
+      qc.invalidateQueries({ queryKey: ['dashboard-summary'] });
       setNotice({
         tone: 'success',
         text:
@@ -250,7 +253,7 @@ export function CapitalDepositsPage() {
       qc.invalidateQueries({ queryKey: ['capital-member-ledger'] });
       qc.invalidateQueries({ queryKey: ['capital-treasury'] });
       qc.invalidateQueries({ queryKey: ['capital-all-balances'] });
-      qc.invalidateQueries({ queryKey: ['dash-withdrawals'] });
+      qc.invalidateQueries({ queryKey: ['dashboard-summary'] });
       setNotice({ tone: 'success', text: 'Withdrawal approved, disbursed, and posted atomically to GL & Treasury.' });
     },
     onError: (e: Error) => setNotice({ tone: 'error', text: e.message }),
@@ -269,7 +272,7 @@ export function CapitalDepositsPage() {
       setRejectTarget(null);
       setRejectReason('');
       qc.invalidateQueries({ queryKey: ['capital-withdrawals'] });
-      qc.invalidateQueries({ queryKey: ['dash-withdrawals'] });
+      qc.invalidateQueries({ queryKey: ['dashboard-summary'] });
       setNotice({ tone: 'success', text: 'Withdrawal request rejected.' });
     },
     onError: (e: Error) => setNotice({ tone: 'error', text: e.message }),
@@ -281,13 +284,14 @@ export function CapitalDepositsPage() {
       if (!reverseReason.trim()) return Promise.reject(new Error('Enter a documented reversal reason.'));
       return apiRequest(`/api/v1/capital/entries/${reverseTarget.id}/reverse-request`, {
         method: 'POST',
-        idempotencyKey: createIdempotencyKey(),
+        idempotencyKey: reverseIdemKey,
         body: JSON.stringify({ businessDate: reverseDate, reason: reverseReason.trim() }),
       });
     },
     onSuccess: () => {
       setReverseTarget(null);
       setReverseReason('');
+      setReverseIdemKey(createIdempotencyKey());
       qc.invalidateQueries({ queryKey: ['capital-reversals'] });
       setNotice({ tone: 'success', text: 'Deposit reversal request submitted for dual-control approval.' });
     },
@@ -306,7 +310,7 @@ export function CapitalDepositsPage() {
       qc.invalidateQueries({ queryKey: ['capital-member-ledger'] });
       qc.invalidateQueries({ queryKey: ['capital-treasury'] });
       qc.invalidateQueries({ queryKey: ['capital-all-balances'] });
-      qc.invalidateQueries({ queryKey: ['dash-parity'] });
+      qc.invalidateQueries({ queryKey: ['dashboard-summary'] });
       setNotice({ tone: 'success', text: 'Deposit reversal approved: subledger, treasury, GL, and BIR OR serial updated atomically.' });
     },
     onError: (e: Error) => setNotice({ tone: 'error', text: e.message }),
@@ -321,13 +325,15 @@ export function CapitalDepositsPage() {
             Select a member to inspect live CBU and Savings balances, post deposits, request withdrawals, and approve dual-control disbursements.
           </p>
         </div>
-        <a
-          href="/api/v1/exports/capital-balances.csv"
-          download
-          className="inline-flex items-center gap-1.5 rounded border border-[#1E3A5F] px-3 py-1.5 text-xs font-semibold text-[#1E3A5F] hover:bg-[#EEF4FA]"
-        >
-          Export CBU &amp; Savings CSV
-        </a>
+        {canExportCapital ? (
+          <a
+            href="/api/v1/exports/capital-balances.csv"
+            download
+            className="inline-flex items-center gap-1.5 rounded border border-[#1E3A5F] px-3 py-1.5 text-xs font-semibold text-[#1E3A5F] hover:bg-[#EEF4FA]"
+          >
+            Export CBU &amp; Savings CSV
+          </a>
+        ) : null}
       </div>
 
       {notice ? <NoticeBanner tone={notice.tone} message={notice.text} onDismiss={() => setNotice(null)} /> : null}
@@ -570,6 +576,7 @@ export function CapitalDepositsPage() {
                               setReverseTarget(e);
                               setReverseReason('');
                               setReverseDate(getManilaBusinessDate());
+                              setReverseIdemKey(createIdempotencyKey());
                             }}
                             className="inline-flex items-center gap-1 rounded border border-rose-300 px-2 py-0.5 text-[11px] font-semibold text-rose-700 hover:bg-rose-50"
                           >
@@ -631,27 +638,31 @@ export function CapitalDepositsPage() {
                       <td className="px-3 py-2"><StatusBadge status={w.status} /></td>
                       <td className="px-3 py-2 text-right">
                         {w.status === 'PENDING_APPROVAL' ? (
-                          <div className="inline-flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              disabled={approveWithdrawalMutation.isPending}
-                              onClick={() => approveWithdrawalMutation.mutate(w.id)}
-                              className="rounded bg-emerald-700 px-3 py-1 text-[11px] font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
-                            >
-                              Approve &amp; Disburse
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setRejectTarget(w);
-                                setRejectReason('');
-                              }}
-                              className="inline-flex items-center gap-1 rounded border border-rose-300 px-2.5 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-50"
-                            >
-                              <XCircle className="h-3 w-3" />
-                              Reject
-                            </button>
-                          </div>
+                          canApproveCapital ? (
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={approveWithdrawalMutation.isPending}
+                                onClick={() => approveWithdrawalMutation.mutate(w.id)}
+                                className="rounded bg-emerald-700 px-3 py-1 text-[11px] font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+                              >
+                                Approve &amp; Disburse
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRejectTarget(w);
+                                  setRejectReason('');
+                                }}
+                                className="inline-flex items-center gap-1 rounded border border-rose-300 px-2.5 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-50"
+                              >
+                                <XCircle className="h-3 w-3" />
+                                Reject
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="text-[#596375]">Awaiting Officer Approval</span>
+                          )
                         ) : (
                           <span className="text-[#596375]">{w.status === 'REJECTED' ? 'Rejected' : 'Completed'}</span>
                         )}
@@ -698,14 +709,18 @@ export function CapitalDepositsPage() {
                       <td className="px-3 py-2"><StatusBadge status={r.status} /></td>
                       <td className="px-3 py-2 text-right">
                         {r.status === 'PENDING_APPROVAL' ? (
-                          <button
-                            type="button"
-                            disabled={approveReversalMutation.isPending}
-                            onClick={() => approveReversalMutation.mutate(r.entryId)}
-                            className="rounded bg-rose-700 px-3 py-1 text-[11px] font-semibold text-white hover:bg-rose-800 disabled:opacity-50"
-                          >
-                            Approve Reversal
-                          </button>
+                          canApproveCapital ? (
+                            <button
+                              type="button"
+                              disabled={approveReversalMutation.isPending}
+                              onClick={() => approveReversalMutation.mutate(r.entryId)}
+                              className="rounded bg-rose-700 px-3 py-1 text-[11px] font-semibold text-white hover:bg-rose-800 disabled:opacity-50"
+                            >
+                              Approve Reversal
+                            </button>
+                          ) : (
+                            <span className="text-[#596375]">Awaiting 2nd Officer</span>
+                          )
                         ) : (
                           <span className="text-[#596375]">Completed</span>
                         )}

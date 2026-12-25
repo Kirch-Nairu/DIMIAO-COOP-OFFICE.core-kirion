@@ -657,6 +657,7 @@ public sealed class CommercialPatronageService(
     {
         var actor = actorContext.RequireRole(CooperativeRoles.SalesClerk, CooperativeRoles.Cashier, CooperativeRoles.Bookkeeper, CooperativeRoles.BranchHead, CooperativeRoles.SystemAdmin);
         await tenancyService.RequireLiveOrPilotAllowedAsync(allowPilot: false, cancellationToken);
+        await tenancyService.RequireModuleEnabledAsync("CommercialPatronage", cancellationToken);
         if (string.IsNullOrWhiteSpace(reason) || reason.Trim().Length < 4)
         {
             throw new DomainRuleException("VOID_REASON_REQUIRED", "A documented void reason (min 4 characters) is required.");
@@ -684,21 +685,7 @@ public sealed class CommercialPatronageService(
                 inv = ReadInvoice(r);
             }
 
-            if (inv.PaymentStatus == "VOIDED")
-            {
-                throw new ConflictOperationException("INVOICE_ALREADY_VOIDED", $"Invoice '{inv.InvoiceNo}' is already VOIDED.");
-            }
-
-            await using (var setChk = unitOfWork.Connection.CreateCommand())
-            {
-                setChk.Transaction = unitOfWork.CurrentTransaction;
-                setChk.CommandText = "SELECT COUNT(*) FROM commercial.patronage_ar_settlements WHERE invoice_id = @iid;";
-                setChk.Parameters.AddWithValue("iid", inv.Id);
-                if (Convert.ToInt64(await setChk.ExecuteScalarAsync(cancellationToken)) > 0)
-                {
-                    throw new DomainRuleException("INVOICE_HAS_AR_SETTLEMENTS", $"Invoice '{inv.InvoiceNo}' already has subsequent AR settlement rows and cannot be voided directly.");
-                }
-            }
+            _ = await EnsureInvoiceVoidEligibleInActiveTxAsync(inv, cancellationToken);
 
             var reqId = Guid.NewGuid();
             var now = clock.UtcNow;
@@ -747,6 +734,7 @@ public sealed class CommercialPatronageService(
     {
         var approver = actorContext.RequireRole(CooperativeRoles.Bookkeeper, CooperativeRoles.BranchHead, CooperativeRoles.SystemAdmin);
         await tenancyService.RequireLiveOrPilotAllowedAsync(allowPilot: false, cancellationToken);
+        await tenancyService.RequireModuleEnabledAsync("CommercialPatronage", cancellationToken);
 
         await unitOfWork.BeginTransactionAsync(cancellationToken);
         try
@@ -800,20 +788,19 @@ public sealed class CommercialPatronageService(
                 throw new DomainRuleException("MISSING_JOURNAL_ENTRY", $"Invoice '{inv.InvoiceNo}' is not linked to a posted journal entry.");
             }
 
+            // Re-validate void eligibility under row lock to prevent AR settlement / CBU debt offset TOCTOU & opening JV corruption
+            var origTx = await EnsureInvoiceVoidEligibleInActiveTxAsync(inv, cancellationToken);
+
             var revJv = await accountingGl.ReverseJournalEntryInActiveTxAsync(
                 inv.JournalEntryId.Value, voidReq.BusinessDate, voidReq.Reason, cancellationToken);
 
-            // Offset Treasury receipt if cash was paid at invoice origination
-            if (inv.AmountPaid > 0m)
+            // Offset Treasury receipt strictly by original cash receipt amount
+            if (origTx is not null && origTx.Amount > 0m)
             {
-                var origTx = await treasuryService.FindTransactionBySourceEventIdAsync($"SALE-{inv.Id}", cancellationToken);
-                if (origTx is not null)
-                {
-                    await treasuryService.RecordMovementInActiveTxAsync(new RecordTreasuryMovementCommand(
-                        origTx.CashBankAccountId, voidReq.BusinessDate, "DISBURSEMENT", inv.AmountPaid,
-                        $"[VOID] {inv.BuyerName}", "CommercialPatronage", $"VOID-SALE-{inv.Id}",
-                        MemberId: inv.MemberId, OrCvRef: inv.OrSiRef ?? inv.InvoiceNo, JournalEntryId: revJv.Id), cancellationToken);
-                }
+                await treasuryService.RecordMovementInActiveTxAsync(new RecordTreasuryMovementCommand(
+                    origTx.CashBankAccountId, voidReq.BusinessDate, "DISBURSEMENT", origTx.Amount,
+                    $"[VOID] {inv.BuyerName}", "CommercialPatronage", $"VOID-SALE-{inv.Id}",
+                    MemberId: inv.MemberId, OrCvRef: inv.OrSiRef ?? inv.InvoiceNo, JournalEntryId: revJv.Id), cancellationToken);
             }
 
             // Mark invoice VOIDED (balance_due = total_amount - amount_paid CHECK constraint stays satisfied by preserving amounts while setting payment_status = 'VOIDED', excluded from AR parity!)
@@ -1044,7 +1031,7 @@ public sealed class CommercialPatronageService(
         {
             cmd.Transaction = unitOfWork.CurrentTransaction;
             cmd.CommandText = """
-                SELECT COALESCE(SUM(total_amount) FILTER (WHERE business_date >= @from AND business_date <= @to), 0),
+                SELECT COALESCE(SUM(total_amount) FILTER (WHERE business_date >= @from AND business_date <= @to AND COALESCE(or_si_ref, '') <> 'OPENING'), 0),
                        COALESCE(SUM(balance_due) FILTER (WHERE payment_status IN ('UNPAID', 'PARTIALLY_PAID')), 0)
                 FROM commercial.patronage_invoices
                 WHERE member_id = @mid AND payment_status <> 'VOIDED';
@@ -1085,7 +1072,7 @@ public sealed class CommercialPatronageService(
             cmd.Transaction = unitOfWork.CurrentTransaction;
             cmd.CommandText = """
                 SELECT member_id,
-                       COALESCE(SUM(total_amount) FILTER (WHERE business_date >= @from AND business_date <= @to), 0),
+                       COALESCE(SUM(total_amount) FILTER (WHERE business_date >= @from AND business_date <= @to AND COALESCE(or_si_ref, '') <> 'OPENING'), 0),
                        COALESCE(SUM(balance_due) FILTER (WHERE payment_status IN ('UNPAID', 'PARTIALLY_PAID')), 0)
                 FROM commercial.patronage_invoices
                 WHERE member_id IS NOT NULL AND payment_status <> 'VOIDED'
@@ -1149,6 +1136,54 @@ public sealed class CommercialPatronageService(
                 subledger - glBal,
                 subledger == glBal)
         ];
+    }
+
+    private async Task<CashTransactionDto?> EnsureInvoiceVoidEligibleInActiveTxAsync(PatronageInvoiceDto inv, CancellationToken cancellationToken)
+    {
+        if (inv.PaymentStatus == "VOIDED")
+        {
+            throw new ConflictOperationException("INVOICE_ALREADY_VOIDED", $"Invoice '{inv.InvoiceNo}' is already VOIDED.");
+        }
+
+        // Opening cut-off Trade AR rows share the cooperative-wide migration journal entry and cannot be voided individually
+        if (string.Equals(inv.OrSiRef, "OPENING", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new DomainRuleException("OPENING_INVOICE_NOT_VOIDABLE", $"Opening cut-off Trade AR balance '{inv.InvoiceNo}' cannot be voided.");
+        }
+
+        await using (var itemChk = unitOfWork.Connection.CreateCommand())
+        {
+            itemChk.Transaction = unitOfWork.CurrentTransaction;
+            itemChk.CommandText = "SELECT item_code FROM commercial.catalog_items WHERE id = @iid;";
+            itemChk.Parameters.AddWithValue("iid", inv.ItemId);
+            var itemCode = (await itemChk.ExecuteScalarAsync(cancellationToken))?.ToString();
+            if (string.Equals(itemCode, "OPENING_TRADE_AR", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new DomainRuleException("OPENING_INVOICE_NOT_VOIDABLE", $"Opening cut-off Trade AR balance '{inv.InvoiceNo}' cannot be voided.");
+            }
+        }
+
+        await using (var setChk = unitOfWork.Connection.CreateCommand())
+        {
+            setChk.Transaction = unitOfWork.CurrentTransaction;
+            setChk.CommandText = "SELECT COUNT(*) FROM commercial.patronage_ar_settlements WHERE invoice_id = @iid;";
+            setChk.Parameters.AddWithValue("iid", inv.Id);
+            if (Convert.ToInt64(await setChk.ExecuteScalarAsync(cancellationToken)) > 0)
+            {
+                throw new DomainRuleException("INVOICE_HAS_AR_SETTLEMENTS", $"Invoice '{inv.InvoiceNo}' already has subsequent AR settlement rows and cannot be voided directly.");
+            }
+        }
+
+        var origTx = await treasuryService.FindTransactionBySourceEventIdAsync($"SALE-{inv.Id}", cancellationToken);
+        var originalCashPaid = origTx?.Amount ?? 0m;
+        if (inv.AmountPaid != originalCashPaid)
+        {
+            throw new DomainRuleException(
+                "INVOICE_MODIFIED_BY_OFFSET",
+                $"Invoice '{inv.InvoiceNo}' paid amount ({inv.AmountPaid:N2}) differs from original cash receipt ({originalCashPaid:N2}), e.g. due to a CBU debt offset, and cannot be voided directly.");
+        }
+
+        return origTx;
     }
 
     private async Task<string> NextInvoiceNoAsync(DateOnly date, CancellationToken cancellationToken)

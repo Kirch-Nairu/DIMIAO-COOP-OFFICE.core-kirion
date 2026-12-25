@@ -149,6 +149,27 @@ public sealed class LoanServicingService(
                 if (isPostMaturity &&
                     string.Equals(policy.MaturityPenaltyBase, MaturityPenaltyBases.TotalRemainingBalance, StringComparison.OrdinalIgnoreCase))
                 {
+                    // Deduplicate total-balance maturity penalties strictly at (loan_id, billing_period_yyyymm) scope
+                    await using (var loanPeriodChk = unitOfWork.Connection.CreateCommand())
+                    {
+                        loanPeriodChk.Transaction = unitOfWork.CurrentTransaction;
+                        loanPeriodChk.CommandText = """
+                            SELECT EXISTS (
+                                SELECT 1 FROM lending.loan_penalty_reviews
+                                WHERE loan_id = @lid
+                                  AND billing_period_yyyymm = @bper
+                                  AND penalty_basis LIKE 'MATURITY_TOTAL_BALANCE%'
+                                  AND status IN ('SUGGESTED', 'APPROVED', 'WAIVED')
+                            );
+                            """;
+                        loanPeriodChk.Parameters.AddWithValue("lid", first.LoanId);
+                        loanPeriodChk.Parameters.AddWithValue("bper", billingPeriod);
+                        if ((bool)(await loanPeriodChk.ExecuteScalarAsync(cancellationToken) ?? false))
+                        {
+                            continue;
+                        }
+                    }
+
                     var qualifying = loanGroup.Where(c => c.Dpd > policy.GracePeriodDays).ToList();
                     if (qualifying.Count == 0) continue;
 
@@ -463,7 +484,7 @@ public sealed class LoanServicingService(
                 throw new ForbiddenOperationException("Maker-checker violation: loan restructure must be approved by a distinct Branch Head / System Admin.");
             }
 
-            // Q2 Board-configurable restructure arrears handling (CASH_FIRST_ONLY | DUAL_WAIVER | CAPITALIZE)
+            // Board-configurable restructure arrears handling (CASH_FIRST_ONLY | DUAL_WAIVER | CAPITALIZE)
             var arrearsMode = string.IsNullOrWhiteSpace(command.ArrearsMode)
                 ? RestructureArrearsModes.CashFirstOnly
                 : command.ArrearsMode.Trim().ToUpperInvariant();

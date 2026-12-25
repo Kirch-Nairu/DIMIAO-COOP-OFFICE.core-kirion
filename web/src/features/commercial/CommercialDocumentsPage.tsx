@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Banknote, ChevronLeft, ChevronRight, PackagePlus, Pencil, RotateCcw, Search, ShoppingBag } from 'lucide-react';
 import { apiRequest, apiRequestPaged, createIdempotencyKey, formatPhp, getManilaBusinessDate } from '../../shared/apiClient';
 import { EmptyState, MemberAutocomplete, ModalDialog, NoticeBanner, StatusBadge } from '../../shared/components';
+import { hasRole, ROLES } from '../../shared/coopLabels';
 
 interface CatalogItem {
   id: string;
@@ -56,8 +57,11 @@ interface CashBankAccount {
   accountName: string;
 }
 
-export function CommercialDocumentsPage() {
+export function CommercialDocumentsPage({ userRole }: { userRole?: string }) {
   const qc = useQueryClient();
+  const canManageCatalog = hasRole(userRole, [ROLES.BranchHead, ROLES.Bookkeeper, ROLES.SystemAdmin]);
+  const canViewPatronageSummary = hasRole(userRole, [ROLES.Bookkeeper, ROLES.BranchHead, ROLES.AuditOversight, ROLES.SystemAdmin]);
+  const canApproveVoid = hasRole(userRole, [ROLES.Bookkeeper, ROLES.BranchHead, ROLES.SystemAdmin]);
 
   // Sale Invoice form
   const [isWalkIn, setIsWalkIn] = useState(false);
@@ -133,7 +137,7 @@ export function CommercialDocumentsPage() {
   const patronageSummaryQuery = useQuery({
     queryKey: ['comm-patronage-summary', patronageYear],
     queryFn: () => apiRequest<MemberAnnualPatronageRow[]>(`/api/v1/commercial/patronage/summary?fiscalYear=${patronageYear}`),
-    enabled: showPatronageYear,
+    enabled: showPatronageYear && canViewPatronageSummary,
   });
 
   const catalog = catalogQuery.data ?? [];
@@ -302,7 +306,7 @@ export function CommercialDocumentsPage() {
       setSettleOrRef('');
       qc.invalidateQueries({ queryKey: ['comm-invoices'] });
       qc.invalidateQueries({ queryKey: ['comm-treasury'] });
-      qc.invalidateQueries({ queryKey: ['dash-invoices'] });
+      qc.invalidateQueries({ queryKey: ['dashboard-summary'] });
       setNotice({ tone: 'success', text: 'Trade AR settlement collected and posted cleanly to GL & Treasury.' });
     },
     onError: (e: Error) => setNotice({ tone: 'error', text: e.message }),
@@ -318,14 +322,16 @@ export function CommercialDocumentsPage() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <a
-            href={`/api/v1/exports/patronage.csv?fiscalYear=${patronageYear}`}
-            download
-            className="inline-flex items-center gap-1.5 rounded border border-[#1E3A5F] px-3 py-2 text-xs font-semibold text-[#1E3A5F] hover:bg-[#EEF4FA]"
-          >
-            Export Patronage CSV ({patronageYear})
-          </a>
-          {catalog.length === 0 ? (
+          {canViewPatronageSummary ? (
+            <a
+              href={`/api/v1/exports/patronage.csv?fiscalYear=${patronageYear}`}
+              download
+              className="inline-flex items-center gap-1.5 rounded border border-[#1E3A5F] px-3 py-2 text-xs font-semibold text-[#1E3A5F] hover:bg-[#EEF4FA]"
+            >
+              Export Patronage CSV ({patronageYear})
+            </a>
+          ) : null}
+          {canManageCatalog && catalog.length === 0 ? (
             <button
               type="button"
               disabled={seedCatalog.isPending}
@@ -335,14 +341,16 @@ export function CommercialDocumentsPage() {
               Seed Default Catalog
             </button>
           ) : null}
-          <button
-            type="button"
-            onClick={() => setShowAddCatalog(true)}
-            className="inline-flex items-center gap-1.5 rounded bg-[#1E3A5F] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#162C49]"
-          >
-            <PackagePlus className="h-3.5 w-3.5" />
-            Add Catalog Item
-          </button>
+          {canManageCatalog ? (
+            <button
+              type="button"
+              onClick={() => setShowAddCatalog(true)}
+              className="inline-flex items-center gap-1.5 rounded bg-[#1E3A5F] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#162C49]"
+            >
+              <PackagePlus className="h-3.5 w-3.5" />
+              Add Catalog Item
+            </button>
+          ) : null}
         </div>
       </div>
 
@@ -587,14 +595,18 @@ export function CommercialDocumentsPage() {
                         ) : null}
                         {inv.paymentStatus !== 'VOIDED' ? (
                           (voidsQuery.data ?? []).some((v) => v.invoiceId === inv.id && v.status === 'PENDING_APPROVAL') ? (
-                            <button
-                              type="button"
-                              disabled={approveVoidMutation.isPending}
-                              onClick={() => approveVoidMutation.mutate(inv.id)}
-                              className="rounded bg-rose-700 px-2 py-1 text-[11px] font-semibold text-white hover:bg-rose-800 disabled:opacity-50"
-                            >
-                              Approve Void
-                            </button>
+                            canApproveVoid ? (
+                              <button
+                                type="button"
+                                disabled={approveVoidMutation.isPending}
+                                onClick={() => approveVoidMutation.mutate(inv.id)}
+                                className="rounded bg-rose-700 px-2 py-1 text-[11px] font-semibold text-white hover:bg-rose-800 disabled:opacity-50"
+                              >
+                                Approve Void
+                              </button>
+                            ) : (
+                              <span className="text-[#596375]">Void Pending</span>
+                            )
                           ) : (
                             <button
                               type="button"
@@ -760,20 +772,24 @@ export function CommercialDocumentsPage() {
                       {c.allowPriceOverride ? <StatusBadge status="REGULAR" label="Price Override" tone="navy" /> : null}
                     </td>
                     <td className="px-2.5 py-1.5 text-right">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditCatItem(c);
-                          setEdCatName(c.itemName);
-                          setEdCatUom(c.unitOfMeasure);
-                          setEdCatPrice(String(c.defaultUnitPrice));
-                          setEdCatActive(c.isActive);
-                          setEdCatOverride(c.allowPriceOverride);
-                        }}
-                        className="inline-flex items-center gap-1 rounded border border-[#1E3A5F] px-2 py-0.5 text-[11px] font-semibold text-[#1E3A5F] hover:bg-[#EEF4FA]"
-                      >
-                        <Pencil className="h-3 w-3" /> Edit
-                      </button>
+                      {canManageCatalog ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditCatItem(c);
+                            setEdCatName(c.itemName);
+                            setEdCatUom(c.unitOfMeasure);
+                            setEdCatPrice(String(c.defaultUnitPrice));
+                            setEdCatActive(c.isActive);
+                            setEdCatOverride(c.allowPriceOverride);
+                          }}
+                          className="inline-flex items-center gap-1 rounded border border-[#1E3A5F] px-2 py-0.5 text-[11px] font-semibold text-[#1E3A5F] hover:bg-[#EEF4FA]"
+                        >
+                          <Pencil className="h-3 w-3" /> Edit
+                        </button>
+                      ) : (
+                        <span className="text-[#596375]">—</span>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -782,6 +798,7 @@ export function CommercialDocumentsPage() {
           </div>
         </section>
 
+        {canViewPatronageSummary ? (
         <section className="rounded-lg border border-[#E2E5E9] bg-white p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-sm font-bold text-[#1E3A5F]">Annual Member Patronage Summary</h3>
@@ -823,6 +840,7 @@ export function CommercialDocumentsPage() {
             <p className="mt-3 text-xs text-[#596375]">Select fiscal year and click Load Summary to inspect all members&apos; annual patronage base.</p>
           )}
         </section>
+        ) : null}
       </div>
 
       <ModalDialog open={Boolean(editCatItem)} title={editCatItem ? `Edit Catalog Item — ${editCatItem.itemCode}` : 'Edit Catalog'} onClose={() => setEditCatItem(null)}>
