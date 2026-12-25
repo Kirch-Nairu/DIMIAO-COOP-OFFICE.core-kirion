@@ -31,11 +31,20 @@ public sealed class AccountingGlModuleInstaller : IModuleInstaller
         group.MapGet("/coa", async (AccountingGlService svc, CancellationToken ct) =>
             Results.Ok(await svc.ListChartOfAccountsAsync(ct)));
 
+        group.MapPost("/coa", async (CreateChartAccountRequest req, AccountingGlService svc, CancellationToken ct) =>
+        {
+            var created = await svc.CreateChartAccountAsync(req.AccountCode, req.LegacyAccountCode, req.AccountTitle, req.AccountType, req.NormalBalance, ct);
+            return Results.Created($"/api/v1/accounting/coa/{created.Id}", created);
+        });
+
         group.MapPost("/coa/load-preset", async (LoadCoaPresetRequest req, AccountingGlService svc, CancellationToken ct) =>
             Results.Created("/api/v1/accounting/coa", await svc.LoadCoaPresetAsync(req.PresetName, ct)));
 
         group.MapGet("/journals", async (int? limit, AccountingGlService svc, CancellationToken ct) =>
             Results.Ok(await svc.ListJournalsAsync(limit ?? 100, ct)));
+
+        group.MapGet("/journals/{id:guid}", async (Guid id, AccountingGlService svc, CancellationToken ct) =>
+            Results.Ok(await svc.GetJournalDetailAsync(id, ct)));
 
         group.MapPost("/journals/manual", async (CreateManualJournalRequest req, AccountingGlService svc, CancellationToken ct) =>
         {
@@ -49,8 +58,33 @@ public sealed class AccountingGlModuleInstaller : IModuleInstaller
         group.MapPost("/journals/{id:guid}/reverse", async (Guid id, ReverseJournalRequest req, AccountingGlService svc, CancellationToken ct) =>
             Results.Created("/api/v1/accounting/journals", await svc.ReversePostedJournalAsync(id, req.Reason, ct)));
 
-        group.MapGet("/trial-balance", async (AccountingGlService svc, CancellationToken ct) =>
-            Results.Ok(await svc.GetTrialBalanceAsync(ct)));
+        group.MapGet("/trial-balance", async (DateOnly? asOfDate, DateOnly? fromDate, DateOnly? toDate, AccountingGlService svc, CancellationToken ct) =>
+            Results.Ok(await svc.GetTrialBalanceAsync(asOfDate, fromDate, toDate, ct)));
+
+        group.MapGet("/statements/financial-condition", async (DateOnly? asOfDate, AccountingGlService svc, IBusinessClock clock, CancellationToken ct) =>
+            Results.Ok(await svc.GetFinancialConditionAsync(asOfDate ?? clock.BusinessDate, ct)));
+
+        group.MapGet("/statements/operations", async (DateOnly? fromDate, DateOnly? toDate, AccountingGlService svc, IBusinessClock clock, CancellationToken ct) =>
+        {
+            var end = toDate ?? clock.BusinessDate;
+            var start = fromDate ?? new DateOnly(end.Year, 1, 1);
+            return Results.Ok(await svc.GetStatementOfOperationsAsync(start, end, ct));
+        });
+
+        group.MapGet("/accounts/{accountId:guid}/ledger", async (Guid accountId, DateOnly? fromDate, DateOnly? toDate, AccountingGlService svc, CancellationToken ct) =>
+            Results.Ok(await svc.GetAccountLedgerAsync(accountId, fromDate, toDate, ct)));
+
+        group.MapGet("/periods", async (AccountingGlService svc, CancellationToken ct) =>
+            Results.Ok(await svc.ListFiscalPeriodsAsync(ct)));
+
+        group.MapPost("/periods/close-request", async (ClosePeriodRequest req, AccountingGlService svc, CancellationToken ct) =>
+        {
+            var period = await svc.RequestClosePeriodAsync(req.PeriodYear, req.PeriodMonth, req.Notes, ct);
+            return Results.Created($"/api/v1/accounting/periods/{period.Id}", period);
+        });
+
+        group.MapPost("/periods/{id:guid}/approve", async (Guid id, AccountingGlService svc, CancellationToken ct) =>
+            Results.Ok(await svc.ApproveClosePeriodAsync(id, ct)));
 
         group.MapGet("/parity", async (ISubledgerParityReportService svc, CancellationToken ct) =>
             Results.Ok(await svc.GetFullParityReportAsync(ct)));
@@ -160,12 +194,25 @@ public sealed class AccountingGlModuleInstaller : IModuleInstaller
                 FOR EACH ROW
                 EXECUTE FUNCTION accounting.enforce_draft_only_line_insert();
 
+            CREATE TABLE IF NOT EXISTS accounting.fiscal_periods (
+                id UUID PRIMARY KEY,
+                period_year INT NOT NULL CHECK (period_year BETWEEN 2000 AND 2100),
+                period_month INT NOT NULL CHECK (period_month BETWEEN 1 AND 12),
+                status TEXT NOT NULL CHECK (status IN ('OPEN', 'PENDING_CLOSE', 'CLOSED')),
+                notes TEXT NULL,
+                prepared_by_user_id UUID NOT NULL,
+                approved_by_user_id UUID NULL,
+                created_at_utc TIMESTAMPTZ NOT NULL,
+                closed_at_utc TIMESTAMPTZ NULL,
+                UNIQUE (period_year, period_month)
+            );
+
             GRANT USAGE ON SCHEMA accounting TO "{appRoleName}";
             GRANT USAGE, SELECT ON SEQUENCE accounting.jv_voucher_seq TO "{appRoleName}";
-            GRANT SELECT, INSERT, UPDATE ON accounting.chart_of_accounts, accounting.journal_entries TO "{appRoleName}";
+            GRANT SELECT, INSERT, UPDATE ON accounting.chart_of_accounts, accounting.journal_entries, accounting.fiscal_periods TO "{appRoleName}";
             GRANT SELECT, INSERT ON accounting.journal_lines TO "{appRoleName}";
             REVOKE UPDATE, DELETE, TRUNCATE ON accounting.journal_lines FROM "{appRoleName}";
-            REVOKE DELETE, TRUNCATE ON accounting.journal_entries, accounting.chart_of_accounts FROM "{appRoleName}";
+            REVOKE DELETE, TRUNCATE ON accounting.journal_entries, accounting.chart_of_accounts, accounting.fiscal_periods FROM "{appRoleName}";
             """;
 
         await using var cmd = migrationConnection.CreateCommand();
@@ -174,6 +221,8 @@ public sealed class AccountingGlModuleInstaller : IModuleInstaller
     }
 
     public sealed record LoadCoaPresetRequest(string PresetName);
+    public sealed record CreateChartAccountRequest(string AccountCode, string? LegacyAccountCode, string AccountTitle, string AccountType, string NormalBalance);
     public sealed record CreateManualJournalRequest(DateOnly BusinessDate, string Description, List<JournalLineInput> Lines);
     public sealed record ReverseJournalRequest(string Reason);
+    public sealed record ClosePeriodRequest(int PeriodYear, int PeriodMonth, string? Notes);
 }

@@ -94,6 +94,10 @@ export function formatStatusLabel(status: string): string {
     TIER_1_OPERATIONAL: 'Tier 1 · Operational',
     TIER_2_FINANCIAL: 'Tier 2 · Board Policy',
     VERIFIED: 'Verified',
+    SUBMITTED: 'Submitted',
+    OPEN: 'Open',
+    PENDING_CLOSE: 'Pending Close',
+    CLOSED: 'Closed (Locked)',
     COMPLETED: 'Completed',
     FAILED: 'Failed',
   };

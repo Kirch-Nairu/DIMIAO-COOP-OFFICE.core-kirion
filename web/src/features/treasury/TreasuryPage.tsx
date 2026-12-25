@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, Landmark, Printer, RotateCcw } from 'lucide-react';
+import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, Calculator, CheckSquare, Landmark, Plus, Printer, RotateCcw, Scale } from 'lucide-react';
 import {
   apiRequest,
   createIdempotencyKey,
@@ -9,7 +9,59 @@ import {
   openPostPdfBlob,
 } from '../../shared/apiClient';
 import { EmptyState, ModalDialog, NoticeBanner, StatusBadge } from '../../shared/components';
-import { DISBURSEMENT_DEBIT_ROLE_OPTIONS, RECEIPT_CREDIT_ROLE_OPTIONS } from '../../shared/coopLabels';
+
+interface ChartAccountOption {
+  id: string;
+  accountCode: string;
+  accountTitle: string;
+  accountType: string;
+  normalBalance: string;
+  systemRole: string | null;
+  isActive: boolean;
+}
+
+interface DisbursementRequestItem {
+  id: string;
+  cashBankAccountId: string;
+  businessDate: string;
+  amount: number;
+  counterAccountId: string;
+  payeeName: string;
+  description: string;
+  cvRef: string | null;
+  status: string;
+  rejectionReason: string | null;
+}
+
+interface DailyCashCountItem {
+  id: string;
+  cashBankAccountId: string;
+  businessDate: string;
+  systemBookBalance: number;
+  physicalCountedAmount: number;
+  varianceAmount: number;
+  remarks: string | null;
+  status: string;
+}
+
+interface BankReconciliationItem {
+  id: string;
+  cashBankAccountId: string;
+  statementDate: string;
+  bankStatementBalance: number;
+  depositsInTransit: number;
+  outstandingChecks: number;
+  adjustedBankBalance: number;
+  glBookBalance: number;
+  varianceAmount: number;
+  notes: string | null;
+  status: string;
+}
+
+const PROTECTED_CONTROL_ROLES = new Set([
+  'CASH_ON_HAND', 'PETTY_CASH', 'BANK_GENERAL', 'BANK_SAVINGS',
+  'LOANS_RECEIVABLE', 'MEMBERS_SHARE_CAPITAL', 'MEMBERS_SAVINGS', 'TRADE_AR',
+]);
 
 interface CashBankAccount {
   id: string;
@@ -17,6 +69,7 @@ interface CashBankAccount {
   accountName: string;
   accountKind: string;
   bankName: string | null;
+  glAccountId: string;
   currentBalance: number;
   isActive: boolean;
 }
@@ -47,11 +100,11 @@ interface TreasuryReversalItem {
 
 export function TreasuryPage() {
   const qc = useQueryClient();
-  const [tab, setTab] = useState<'receipt' | 'disbursement' | 'transfer'>('receipt');
+  const [tab, setTab] = useState<'receipt' | 'disbursement' | 'transfer' | 'cash-count' | 'bank-recon'>('receipt');
 
   // Cash Receipt form
   const [recAccountId, setRecAccountId] = useState('');
-  const [recRole, setRecRole] = useState(RECEIPT_CREDIT_ROLE_OPTIONS[0]?.value ?? 'OTHER_OPERATING_INCOME');
+  const [recCounterAccountId, setRecCounterAccountId] = useState('');
   const [recAmount, setRecAmount] = useState('');
   const [recCounterparty, setRecCounterparty] = useState('');
   const [recDesc, setRecDesc] = useState('');
@@ -61,13 +114,39 @@ export function TreasuryPage() {
 
   // Disbursement / Expense form
   const [disbAccountId, setDisbAccountId] = useState('');
-  const [disbRole, setDisbRole] = useState(DISBURSEMENT_DEBIT_ROLE_OPTIONS[0]?.value ?? 'OFFICE_ADMIN_EXPENSE');
+  const [disbCounterAccountId, setDisbCounterAccountId] = useState('');
   const [disbAmount, setDisbAmount] = useState('');
   const [disbPayee, setDisbPayee] = useState('');
   const [disbDesc, setDisbDesc] = useState('');
   const [disbCvRef, setDisbCvRef] = useState('');
   const [disbDate, setDisbDate] = useState(getManilaBusinessDate());
   const [disbIdemKey, setDisbIdemKey] = useState(() => createIdempotencyKey());
+
+  // Custom Cash/Bank account modal
+  const [showAddAccount, setShowAddAccount] = useState(false);
+  const [newAcctCode, setNewAcctCode] = useState('');
+  const [newAcctName, setNewAcctName] = useState('');
+  const [newAcctKind, setNewAcctKind] = useState<'CASH' | 'BANK'>('BANK');
+  const [newBankName, setNewBankName] = useState('');
+  const [newAcctGlId, setNewAcctGlId] = useState('');
+
+  // High-value disbursement reject modal
+  const [rejectDisbTarget, setRejectDisbTarget] = useState<DisbursementRequestItem | null>(null);
+  const [rejectDisbReason, setRejectDisbReason] = useState('');
+
+  // Daily Cash Count form
+  const [ccAccountId, setCcAccountId] = useState('');
+  const [ccDate, setCcDate] = useState(getManilaBusinessDate());
+  const [ccPhysical, setCcPhysical] = useState('');
+  const [ccRemarks, setCcRemarks] = useState('');
+
+  // Bank Reconciliation form
+  const [brAccountId, setBrAccountId] = useState('');
+  const [brStmtDate, setBrStmtDate] = useState(getManilaBusinessDate());
+  const [brStmtBal, setBrStmtBal] = useState('');
+  const [brDit, setBrDit] = useState('0');
+  const [brOc, setBrOc] = useState('0');
+  const [brNotes, setBrNotes] = useState('');
 
   // Inter-Account Transfer form
   const [fromAcctId, setFromAcctId] = useState('');
@@ -88,6 +167,11 @@ export function TreasuryPage() {
     queryFn: () => apiRequest<CashBankAccount[]>('/api/v1/treasury/accounts'),
   });
 
+  const coaQuery = useQuery({
+    queryKey: ['treasury-coa'],
+    queryFn: () => apiRequest<ChartAccountOption[]>('/api/v1/accounting/coa'),
+  });
+
   const transactionsQuery = useQuery({
     queryKey: ['treasury-transactions'],
     queryFn: () => apiRequest<CashTransactionItem[]>('/api/v1/treasury/transactions?limit=50'),
@@ -98,19 +182,75 @@ export function TreasuryPage() {
     queryFn: () => apiRequest<TreasuryReversalItem[]>('/api/v1/treasury/reversals?status=PENDING_APPROVAL'),
   });
 
-  const accounts = accountsQuery.data ?? [];
+  const disbRequestsQuery = useQuery({
+    queryKey: ['treasury-disb-requests'],
+    queryFn: () => apiRequest<DisbursementRequestItem[]>('/api/v1/treasury/disbursement-requests'),
+  });
+
+  const cashCountsQuery = useQuery({
+    queryKey: ['treasury-cash-counts'],
+    queryFn: () => apiRequest<DailyCashCountItem[]>('/api/v1/treasury/cash-counts'),
+  });
+
+  const bankReconsQuery = useQuery({
+    queryKey: ['treasury-bank-recons'],
+    queryFn: () => apiRequest<BankReconciliationItem[]>('/api/v1/treasury/bank-reconciliations'),
+  });
+
+  const accounts = useMemo(() => accountsQuery.data ?? [], [accountsQuery.data]);
+  const treasuryGlIds = useMemo(() => new Set(accounts.map((a) => a.glAccountId)), [accounts]);
+  const nonControlCoa = useMemo(
+    () =>
+      (coaQuery.data ?? []).filter(
+        (c) => c.isActive && (!c.systemRole || !PROTECTED_CONTROL_ROLES.has(c.systemRole)) && !treasuryGlIds.has(c.id),
+      ),
+    [coaQuery.data, treasuryGlIds],
+  );
+
+  const receiptCoaOptions = useMemo(() => {
+    const preferred = nonControlCoa.filter((c) => c.accountType === 'INCOME' || c.accountType === 'LIABILITY' || c.accountType === 'EQUITY');
+    return preferred.length > 0 ? preferred : nonControlCoa;
+  }, [nonControlCoa]);
+
+  const disbursementCoaOptions = useMemo(() => {
+    const expenses = nonControlCoa.filter((c) => c.accountType === 'EXPENSE');
+    const others = nonControlCoa.filter((c) => c.accountType !== 'EXPENSE');
+    return [...expenses, ...others];
+  }, [nonControlCoa]);
+
+  const assetCoaOptions = useMemo(
+    () =>
+      (coaQuery.data ?? []).filter(
+        (c) =>
+          c.isActive &&
+          c.accountType === 'ASSET' &&
+          c.normalBalance === 'DEBIT' &&
+          !treasuryGlIds.has(c.id) &&
+          c.systemRole !== 'LOANS_RECEIVABLE' &&
+          c.systemRole !== 'TRADE_AR',
+      ),
+    [coaQuery.data, treasuryGlIds],
+  );
+
   const defaultCash = accounts.find((a) => a.accountCode === 'CASH_ON_HAND') ?? accounts[0];
   const defaultBank = accounts.find((a) => a.accountCode === 'BANK_GENERAL') ?? accounts[1] ?? accounts[0];
 
   const effectiveRecAcct = recAccountId || (defaultCash?.id ?? '');
+  const effectiveRecCounterId = recCounterAccountId || (receiptCoaOptions.find((c) => c.systemRole === 'OTHER_OPERATING_INCOME')?.id ?? receiptCoaOptions[0]?.id ?? '');
   const effectiveDisbAcct = disbAccountId || (defaultCash?.id ?? '');
+  const effectiveDisbCounterId = disbCounterAccountId || (disbursementCoaOptions.find((c) => c.systemRole === 'OFFICE_ADMIN_EXPENSE')?.id ?? disbursementCoaOptions[0]?.id ?? '');
   const effectiveFromAcct = fromAcctId || (defaultCash?.id ?? '');
   const effectiveToAcct = toAcctId || (defaultBank?.id ?? '');
+  const effectiveCcAcct = ccAccountId || (defaultCash?.id ?? '');
+  const effectiveBrAcct = brAccountId || (defaultBank?.id ?? '');
 
   const invalidateTreasury = () => {
     qc.invalidateQueries({ queryKey: ['treasury-accounts'] });
     qc.invalidateQueries({ queryKey: ['treasury-transactions'] });
     qc.invalidateQueries({ queryKey: ['treasury-reversals'] });
+    qc.invalidateQueries({ queryKey: ['treasury-disb-requests'] });
+    qc.invalidateQueries({ queryKey: ['treasury-cash-counts'] });
+    qc.invalidateQueries({ queryKey: ['treasury-bank-recons'] });
     qc.invalidateQueries({ queryKey: ['dashboard-summary'] });
   };
 
@@ -148,6 +288,7 @@ export function TreasuryPage() {
   const receiptMutation = useMutation({
     mutationFn: () => {
       if (!effectiveRecAcct) return Promise.reject(new Error('Select a receiving Cash/Bank account.'));
+      if (!effectiveRecCounterId) return Promise.reject(new Error('Select a credit GL account.'));
       const amt = Number(recAmount);
       if (!amt || amt <= 0) return Promise.reject(new Error('Enter a positive receipt amount.'));
       return apiRequest('/api/v1/treasury/receipts', {
@@ -157,7 +298,7 @@ export function TreasuryPage() {
           cashBankAccountId: effectiveRecAcct,
           businessDate: recDate,
           amount: amt,
-          creditSystemRole: recRole,
+          counterAccountId: effectiveRecCounterId,
           counterpartyName: recCounterparty.trim(),
           description: recDesc.trim(),
           orRef: recOrRef.trim() || null,
@@ -179,6 +320,7 @@ export function TreasuryPage() {
   const disbursementMutation = useMutation({
     mutationFn: () => {
       if (!effectiveDisbAcct) return Promise.reject(new Error('Select a disbursing Cash/Bank account.'));
+      if (!effectiveDisbCounterId) return Promise.reject(new Error('Select an expense / debit GL account.'));
       const amt = Number(disbAmount);
       if (!amt || amt <= 0) return Promise.reject(new Error('Enter a positive disbursement amount.'));
       return apiRequest('/api/v1/treasury/disbursements', {
@@ -188,7 +330,7 @@ export function TreasuryPage() {
           cashBankAccountId: effectiveDisbAcct,
           businessDate: disbDate,
           amount: amt,
-          debitSystemRole: disbRole,
+          counterAccountId: effectiveDisbCounterId,
           payeeName: disbPayee.trim(),
           description: disbDesc.trim(),
           cvRef: disbCvRef.trim() || null,
@@ -203,6 +345,154 @@ export function TreasuryPage() {
       setDisbCvRef('');
       invalidateTreasury();
       setNotice({ tone: 'success', text: 'Cash disbursement recorded and balanced GL entry posted.' });
+    },
+    onError: (e: Error) => setNotice({ tone: 'error', text: e.message }),
+  });
+
+  const submitDisbRequestMutation = useMutation({
+    mutationFn: () => {
+      if (!effectiveDisbAcct || !effectiveDisbCounterId) return Promise.reject(new Error('Select disbursing account and expense GL account.'));
+      const amt = Number(disbAmount);
+      if (!amt || amt <= 0) return Promise.reject(new Error('Enter a positive disbursement amount.'));
+      return apiRequest('/api/v1/treasury/disbursement-requests', {
+        method: 'POST',
+        idempotencyKey: createIdempotencyKey(),
+        body: JSON.stringify({
+          cashBankAccountId: effectiveDisbAcct,
+          businessDate: disbDate,
+          amount: amt,
+          counterAccountId: effectiveDisbCounterId,
+          payeeName: disbPayee.trim(),
+          description: disbDesc.trim(),
+          cvRef: disbCvRef.trim() || null,
+        }),
+      });
+    },
+    onSuccess: () => {
+      setDisbAmount('');
+      setDisbPayee('');
+      setDisbDesc('');
+      setDisbCvRef('');
+      invalidateTreasury();
+      setNotice({ tone: 'info', text: 'Disbursement submitted to the High-Value Approval Queue for Branch Head sign-off.' });
+    },
+    onError: (e: Error) => setNotice({ tone: 'error', text: e.message }),
+  });
+
+  const approveDisbRequestMutation = useMutation({
+    mutationFn: (id: string) =>
+      apiRequest(`/api/v1/treasury/disbursement-requests/${id}/approve`, {
+        method: 'POST',
+        idempotencyKey: `approve-disb-${id}`,
+      }),
+    onSuccess: () => {
+      invalidateTreasury();
+      setNotice({ tone: 'success', text: 'High-value disbursement approved, disbursed, and posted atomically to GL.' });
+    },
+    onError: (e: Error) => setNotice({ tone: 'error', text: e.message }),
+  });
+
+  const rejectDisbRequestMutation = useMutation({
+    mutationFn: () => {
+      if (!rejectDisbTarget) return Promise.reject(new Error('No request selected.'));
+      return apiRequest(`/api/v1/treasury/disbursement-requests/${rejectDisbTarget.id}/reject`, {
+        method: 'POST',
+        body: JSON.stringify({ reason: rejectDisbReason.trim() }),
+      });
+    },
+    onSuccess: () => {
+      setRejectDisbTarget(null);
+      setRejectDisbReason('');
+      invalidateTreasury();
+      setNotice({ tone: 'success', text: 'Disbursement request rejected.' });
+    },
+    onError: (e: Error) => setNotice({ tone: 'error', text: e.message }),
+  });
+
+  const createAccountMutation = useMutation({
+    mutationFn: () =>
+      apiRequest('/api/v1/treasury/accounts', {
+        method: 'POST',
+        body: JSON.stringify({
+          accountCode: newAcctCode.trim(),
+          accountName: newAcctName.trim(),
+          accountKind: newAcctKind,
+          bankName: newBankName.trim() || null,
+          maskedAccountNumber: null,
+          glAccountId: newAcctGlId,
+        }),
+      }),
+    onSuccess: () => {
+      setShowAddAccount(false);
+      setNewAcctCode('');
+      setNewAcctName('');
+      setNewBankName('');
+      setNewAcctGlId('');
+      invalidateTreasury();
+      setNotice({ tone: 'success', text: 'Custom Cash/Bank treasury account created.' });
+    },
+    onError: (e: Error) => setNotice({ tone: 'error', text: e.message }),
+  });
+
+  const recordCashCountMutation = useMutation({
+    mutationFn: () =>
+      apiRequest('/api/v1/treasury/cash-counts', {
+        method: 'POST',
+        body: JSON.stringify({
+          cashBankAccountId: effectiveCcAcct,
+          businessDate: ccDate,
+          physicalCountedAmount: Number(ccPhysical),
+          denominationsJson: '{}',
+          remarks: ccRemarks.trim() || null,
+        }),
+      }),
+    onSuccess: () => {
+      setCcPhysical('');
+      setCcRemarks('');
+      invalidateTreasury();
+      setNotice({ tone: 'success', text: 'Daily physical cash count recorded against live book balance.' });
+    },
+    onError: (e: Error) => setNotice({ tone: 'error', text: e.message }),
+  });
+
+  const verifyCashCountMutation = useMutation({
+    mutationFn: (id: string) => apiRequest(`/api/v1/treasury/cash-counts/${id}/verify`, { method: 'POST' }),
+    onSuccess: () => {
+      invalidateTreasury();
+      setNotice({ tone: 'success', text: 'Daily physical cash count verified by second officer.' });
+    },
+    onError: (e: Error) => setNotice({ tone: 'error', text: e.message }),
+  });
+
+  const createBankReconMutation = useMutation({
+    mutationFn: () =>
+      apiRequest('/api/v1/treasury/bank-reconciliations', {
+        method: 'POST',
+        body: JSON.stringify({
+          cashBankAccountId: effectiveBrAcct,
+          statementDate: brStmtDate,
+          bankStatementBalance: Number(brStmtBal),
+          depositsInTransit: Number(brDit) || 0,
+          outstandingChecks: Number(brOc) || 0,
+          notes: brNotes.trim() || null,
+        }),
+      }),
+    onSuccess: () => {
+      setBrStmtBal('');
+      setBrDit('0');
+      setBrOc('0');
+      setBrNotes('');
+      invalidateTreasury();
+      setNotice({ tone: 'success', text: 'Bank reconciliation worksheet saved for Branch Head approval.' });
+    },
+    onError: (e: Error) => setNotice({ tone: 'error', text: e.message }),
+  });
+
+  const approveBankReconMutation = useMutation({
+    mutationFn: (id: string) => apiRequest(`/api/v1/treasury/bank-reconciliations/${id}/approve`, { method: 'POST' }),
+    onSuccess: () => {
+      invalidateTreasury();
+      setNotice({ tone: 'success', text: 'Bank reconciliation approved.' });
     },
     onError: (e: Error) => setNotice({ tone: 'error', text: e.message }),
   });
@@ -263,11 +553,20 @@ export function TreasuryPage() {
 
   return (
     <div className="space-y-5">
-      <div>
-        <h2 className="text-lg font-bold text-[#1E3A5F]">Cash &amp; Treasury Operations</h2>
-        <p className="text-xs text-[#596375]">
-          Monitor live Cash and Bank balances, record standalone receipts, expenses, and bank deposits, and print DB-bound official PDFs.
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="text-lg font-bold text-[#1E3A5F]">Cash &amp; Treasury Operations</h2>
+          <p className="text-xs text-[#596375]">
+            Monitor live Cash and Bank balances, record standalone receipts, expenses, and bank transfers, verify daily cash counts, and reconcile bank statements.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setShowAddAccount(true)}
+          className="inline-flex items-center gap-1.5 rounded border border-[#1E3A5F] px-3 py-1.5 text-xs font-semibold text-[#1E3A5F] hover:bg-[#EEF4FA]"
+        >
+          <Plus className="h-3.5 w-3.5" /> Add Cash/Bank Account
+        </button>
       </div>
 
       {notice ? <NoticeBanner tone={notice.tone} message={notice.text} onDismiss={() => setNotice(null)} /> : null}
@@ -321,6 +620,26 @@ export function TreasuryPage() {
             <ArrowLeftRight className="h-3.5 w-3.5" />
             Inter-Account Bank Transfer
           </button>
+          <button
+            type="button"
+            onClick={() => setTab('cash-count')}
+            className={`inline-flex items-center gap-1.5 rounded px-3.5 py-2 text-xs font-semibold ${
+              tab === 'cash-count' ? 'bg-[#1E3A5F] text-white' : 'border border-[#E2E5E9] text-[#596375] hover:bg-[#F4F5F7]'
+            }`}
+          >
+            <Calculator className="h-3.5 w-3.5" />
+            Daily Cash Count
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('bank-recon')}
+            className={`inline-flex items-center gap-1.5 rounded px-3.5 py-2 text-xs font-semibold ${
+              tab === 'bank-recon' ? 'bg-[#1E3A5F] text-white' : 'border border-[#E2E5E9] text-[#596375] hover:bg-[#F4F5F7]'
+            }`}
+          >
+            <Scale className="h-3.5 w-3.5" />
+            Bank Reconciliation
+          </button>
         </div>
 
         {tab === 'receipt' ? (
@@ -336,9 +655,9 @@ export function TreasuryPage() {
                 </select>
               </div>
               <div>
-                <label htmlFor="tr-rec-role" className="block text-xs font-semibold">Credit Account Category</label>
-                <select id="tr-rec-role" className="mt-1 w-full rounded border border-[#C9CFD7] px-3 py-1.5 text-sm" value={recRole} onChange={(e) => setRecRole(e.target.value)}>
-                  {RECEIPT_CREDIT_ROLE_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                <label htmlFor="tr-rec-role" className="block text-xs font-semibold">Credit GL Account</label>
+                <select id="tr-rec-role" className="mt-1 w-full rounded border border-[#C9CFD7] px-3 py-1.5 text-sm" value={effectiveRecCounterId} onChange={(e) => setRecCounterAccountId(e.target.value)}>
+                  {receiptCoaOptions.map((c) => <option key={c.id} value={c.id}>{c.accountCode} — {c.accountTitle}</option>)}
                 </select>
               </div>
               <div>
@@ -388,9 +707,9 @@ export function TreasuryPage() {
                 </select>
               </div>
               <div>
-                <label htmlFor="tr-disb-role" className="block text-xs font-semibold">Expense / Debit Category</label>
-                <select id="tr-disb-role" className="mt-1 w-full rounded border border-[#C9CFD7] px-3 py-1.5 text-sm" value={disbRole} onChange={(e) => setDisbRole(e.target.value)}>
-                  {DISBURSEMENT_DEBIT_ROLE_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                <label htmlFor="tr-disb-role" className="block text-xs font-semibold">Expense / Debit GL Account (All Non-Control Accounts)</label>
+                <select id="tr-disb-role" className="mt-1 w-full rounded border border-[#C9CFD7] px-3 py-1.5 text-sm" value={effectiveDisbCounterId} onChange={(e) => setDisbCounterAccountId(e.target.value)}>
+                  {disbursementCoaOptions.map((c) => <option key={c.id} value={c.id}>{c.accountCode} — {c.accountTitle} ({c.accountType})</option>)}
                 </select>
               </div>
               <div>
@@ -416,14 +735,24 @@ export function TreasuryPage() {
                 </div>
               </div>
             </div>
-            <button
-              type="button"
-              disabled={disbursementMutation.isPending || !disbAmount || !disbPayee.trim() || !disbDesc.trim()}
-              onClick={() => disbursementMutation.mutate()}
-              className="rounded bg-rose-700 px-5 py-2 text-xs font-semibold text-white hover:bg-rose-800 disabled:opacity-50"
-            >
-              {disbursementMutation.isPending ? 'Posting Disbursement...' : 'Post Cash Disbursement'}
-            </button>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={disbursementMutation.isPending || !disbAmount || !disbPayee.trim() || !disbDesc.trim()}
+                onClick={() => disbursementMutation.mutate()}
+                className="rounded bg-rose-700 px-5 py-2 text-xs font-semibold text-white hover:bg-rose-800 disabled:opacity-50"
+              >
+                {disbursementMutation.isPending ? 'Posting Disbursement...' : 'Post Cash Disbursement'}
+              </button>
+              <button
+                type="button"
+                disabled={submitDisbRequestMutation.isPending || !disbAmount || !disbPayee.trim() || !disbDesc.trim()}
+                onClick={() => submitDisbRequestMutation.mutate()}
+                className="rounded border border-amber-700 px-4 py-2 text-xs font-semibold text-amber-800 hover:bg-amber-50 disabled:opacity-50"
+              >
+                {submitDisbRequestMutation.isPending ? 'Submitting...' : 'Submit for Branch Head Approval'}
+              </button>
+            </div>
           </div>
         ) : null}
 
@@ -469,7 +798,206 @@ export function TreasuryPage() {
             </button>
           </div>
         ) : null}
+        {tab === 'cash-count' ? (
+          <div className="mt-4 space-y-4">
+            <p className="text-xs text-[#596375]">
+              Record end-of-day physical bill &amp; coin count against the live system book balance for Bookkeeper / Branch Head verification.
+            </p>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+              <div>
+                <label className="block text-xs font-semibold">Cash Account</label>
+                <select className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5 text-sm" value={effectiveCcAcct} onChange={(e) => setCcAccountId(e.target.value)}>
+                  {accounts.filter((a) => a.accountKind === 'CASH').map((a) => (
+                    <option key={a.id} value={a.id}>{a.accountName} (Book: {formatPhp(a.currentBalance)})</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold">Business Date</label>
+                <input type="date" className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5 text-sm" value={ccDate} onChange={(e) => setCcDate(e.target.value)} />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold">Physical Counted (PHP) *</label>
+                <input type="number" step="0.01" min="0" placeholder="0.00" className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5 font-mono text-sm" value={ccPhysical} onChange={(e) => setCcPhysical(e.target.value)} />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold">Remarks</label>
+                <input placeholder="e.g. Vault & drawer verified" className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5 text-sm" value={ccRemarks} onChange={(e) => setCcRemarks(e.target.value)} />
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={recordCashCountMutation.isPending || ccPhysical === ''}
+              onClick={() => recordCashCountMutation.mutate()}
+              className="rounded bg-[#1E3A5F] px-5 py-2 text-xs font-semibold text-white hover:bg-[#162C49] disabled:opacity-50"
+            >
+              {recordCashCountMutation.isPending ? 'Saving...' : 'Submit Daily Cash Count'}
+            </button>
+
+            {(cashCountsQuery.data ?? []).length > 0 ? (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs tabular-nums">
+                  <thead className="border-b border-[#E2E5E9] bg-[#F7F7F5] text-[#596375]">
+                    <tr>
+                      <th className="px-3 py-2">Date</th>
+                      <th className="px-3 py-2 text-right">Book Balance</th>
+                      <th className="px-3 py-2 text-right">Physical Count</th>
+                      <th className="px-3 py-2 text-right">Variance</th>
+                      <th className="px-3 py-2">Status</th>
+                      <th className="px-3 py-2 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E2E5E9]">
+                    {(cashCountsQuery.data ?? []).map((cc) => (
+                      <tr key={cc.id}>
+                        <td className="px-3 py-2 font-mono">{cc.businessDate}</td>
+                        <td className="px-3 py-2 text-right font-mono">{formatPhp(cc.systemBookBalance)}</td>
+                        <td className="px-3 py-2 text-right font-mono">{formatPhp(cc.physicalCountedAmount)}</td>
+                        <td className={`px-3 py-2 text-right font-mono font-bold ${cc.varianceAmount === 0 ? 'text-emerald-700' : 'text-rose-700'}`}>{formatPhp(cc.varianceAmount)}</td>
+                        <td className="px-3 py-2"><StatusBadge status={cc.status} /></td>
+                        <td className="px-3 py-2 text-right">
+                          {cc.status === 'SUBMITTED' ? (
+                            <button type="button" onClick={() => verifyCashCountMutation.mutate(cc.id)} className="rounded bg-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-800">
+                              Verify Count
+                            </button>
+                          ) : <span className="text-[#596375]">Verified</span>}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
+        {tab === 'bank-recon' ? (
+          <div className="mt-4 space-y-4">
+            <p className="text-xs text-[#596375]">
+              Reconcile depository bank statements against posted General Ledger book balance (Adjusted Bank = Statement + Deposits in Transit − Outstanding Checks).
+            </p>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+              <div className="lg:col-span-2">
+                <label className="block text-xs font-semibold">Bank Account</label>
+                <select className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5 text-sm" value={effectiveBrAcct} onChange={(e) => setBrAccountId(e.target.value)}>
+                  {accounts.filter((a) => a.accountKind === 'BANK').map((a) => (
+                    <option key={a.id} value={a.id}>{a.accountName} (Book: {formatPhp(a.currentBalance)})</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold">Statement Date</label>
+                <input type="date" className="mt-1 w-full rounded border border-[#C9CFD7] px-2 py-1.5 text-xs" value={brStmtDate} onChange={(e) => setBrStmtDate(e.target.value)} />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold">Bank Statement Bal *</label>
+                <input type="number" step="0.01" placeholder="0.00" className="mt-1 w-full rounded border border-[#C9CFD7] px-2 py-1.5 font-mono text-xs" value={brStmtBal} onChange={(e) => setBrStmtBal(e.target.value)} />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold">Deposits in Transit</label>
+                <input type="number" step="0.01" min="0" className="mt-1 w-full rounded border border-[#C9CFD7] px-2 py-1.5 font-mono text-xs" value={brDit} onChange={(e) => setBrDit(e.target.value)} />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold">Outstanding Checks</label>
+                <input type="number" step="0.01" min="0" className="mt-1 w-full rounded border border-[#C9CFD7] px-2 py-1.5 font-mono text-xs" value={brOc} onChange={(e) => setBrOc(e.target.value)} />
+              </div>
+            </div>
+            <input placeholder="Reconciliation notes (e.g. Month-end bank statement matched)" className="w-full rounded border border-[#C9CFD7] px-3 py-1.5 text-xs" value={brNotes} onChange={(e) => setBrNotes(e.target.value)} />
+            <button
+              type="button"
+              disabled={createBankReconMutation.isPending || brStmtBal === ''}
+              onClick={() => createBankReconMutation.mutate()}
+              className="rounded bg-[#1E3A5F] px-5 py-2 text-xs font-semibold text-white hover:bg-[#162C49] disabled:opacity-50"
+            >
+              {createBankReconMutation.isPending ? 'Saving...' : 'Prepare Bank Reconciliation'}
+            </button>
+
+            {(bankReconsQuery.data ?? []).length > 0 ? (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs tabular-nums">
+                  <thead className="border-b border-[#E2E5E9] bg-[#F7F7F5] text-[#596375]">
+                    <tr>
+                      <th className="px-3 py-2">Stmt Date</th>
+                      <th className="px-3 py-2 text-right">Bank Bal</th>
+                      <th className="px-3 py-2 text-right">Adjusted Bank</th>
+                      <th className="px-3 py-2 text-right">GL Book Bal</th>
+                      <th className="px-3 py-2 text-right">Variance</th>
+                      <th className="px-3 py-2">Status</th>
+                      <th className="px-3 py-2 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E2E5E9]">
+                    {(bankReconsQuery.data ?? []).map((br) => (
+                      <tr key={br.id}>
+                        <td className="px-3 py-2 font-mono">{br.statementDate}</td>
+                        <td className="px-3 py-2 text-right font-mono">{formatPhp(br.bankStatementBalance)}</td>
+                        <td className="px-3 py-2 text-right font-mono">{formatPhp(br.adjustedBankBalance)}</td>
+                        <td className="px-3 py-2 text-right font-mono">{formatPhp(br.glBookBalance)}</td>
+                        <td className={`px-3 py-2 text-right font-mono font-bold ${br.varianceAmount === 0 ? 'text-emerald-700' : 'text-rose-700'}`}>{formatPhp(br.varianceAmount)}</td>
+                        <td className="px-3 py-2"><StatusBadge status={br.status} /></td>
+                        <td className="px-3 py-2 text-right">
+                          {br.status === 'DRAFT' ? (
+                            <button type="button" onClick={() => approveBankReconMutation.mutate(br.id)} className="rounded bg-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-800">
+                              Approve
+                            </button>
+                          ) : <span className="text-[#596375]">Approved</span>}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
       </section>
+
+      {/* High-Value Disbursement Pending Approval Queue */}
+      {(disbRequestsQuery.data ?? []).length > 0 ? (
+        <section className="rounded-lg border border-[#E2E5E9] bg-white p-5">
+          <div className="flex items-center gap-2">
+            <CheckSquare className="h-4 w-4 text-amber-700" />
+            <h3 className="text-sm font-bold text-[#1E3A5F]">High-Value Disbursement Approval Queue</h3>
+          </div>
+          <div className="mt-3 overflow-x-auto">
+            <table className="w-full text-left text-xs tabular-nums">
+              <thead className="border-b border-[#E2E5E9] bg-[#F7F7F5] text-[#596375]">
+                <tr>
+                  <th className="px-3 py-2">Date</th>
+                  <th className="px-3 py-2">Payee</th>
+                  <th className="px-3 py-2">Description</th>
+                  <th className="px-3 py-2 text-right">Amount</th>
+                  <th className="px-3 py-2">Status</th>
+                  <th className="px-3 py-2 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E2E5E9]">
+                {(disbRequestsQuery.data ?? []).map((dr) => (
+                  <tr key={dr.id}>
+                    <td className="px-3 py-2 font-mono">{dr.businessDate}</td>
+                    <td className="px-3 py-2 font-semibold">{dr.payeeName}</td>
+                    <td className="px-3 py-2 text-[#596375]">{dr.description}</td>
+                    <td className="px-3 py-2 text-right font-mono font-semibold">{formatPhp(dr.amount)}</td>
+                    <td className="px-3 py-2"><StatusBadge status={dr.status} /></td>
+                    <td className="px-3 py-2 text-right">
+                      {dr.status === 'PENDING_APPROVAL' ? (
+                        <div className="inline-flex gap-1.5">
+                          <button type="button" onClick={() => approveDisbRequestMutation.mutate(dr.id)} className="rounded bg-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-800">
+                            Approve &amp; Disburse
+                          </button>
+                          <button type="button" onClick={() => { setRejectDisbTarget(dr); setRejectDisbReason(''); }} className="rounded border border-rose-300 px-2 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-50">
+                            Reject
+                          </button>
+                        </div>
+                      ) : <span className="text-[#596375]">{dr.status === 'REJECTED' ? 'Rejected' : 'Posted'}</span>}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ) : null}
 
       {/* Recent Cash Transactions Register with 1-Click Official PDF Printing */}
       <section className="rounded-lg border border-[#E2E5E9] bg-white p-5">
@@ -568,6 +1096,38 @@ export function TreasuryPage() {
           </div>
         )}
       </section>
+
+      <ModalDialog open={showAddAccount} title="Add Custom Cash / Bank Account" subtitle="Bind a new Treasury Cash or Bank account 1:1 to an active Asset GL account." onClose={() => setShowAddAccount(false)}>
+        <div className="space-y-3 text-xs">
+          <div className="grid grid-cols-2 gap-2.5">
+            <div><label className="block font-semibold">Account Code *</label><input className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5 font-mono" placeholder="e.g. BANK_LANDBANK" value={newAcctCode} onChange={(e) => setNewAcctCode(e.target.value)} /></div>
+            <div><label className="block font-semibold">Kind</label><select className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5" value={newAcctKind} onChange={(e) => setNewAcctKind(e.target.value as 'CASH' | 'BANK')}><option value="BANK">Bank Account</option><option value="CASH">Cash Account</option></select></div>
+          </div>
+          <div><label className="block font-semibold">Account Name *</label><input className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5" placeholder="e.g. LandBank Tagbilaran Checking" value={newAcctName} onChange={(e) => setNewAcctName(e.target.value)} /></div>
+          <div><label className="block font-semibold">Bank Name (optional)</label><input className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5" placeholder="e.g. Land Bank of the Philippines" value={newBankName} onChange={(e) => setNewBankName(e.target.value)} /></div>
+          <div>
+            <label className="block font-semibold">Linked Asset GL Account *</label>
+            <select className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5" value={newAcctGlId} onChange={(e) => setNewAcctGlId(e.target.value)}>
+              <option value="">Select Asset GL account...</option>
+              {assetCoaOptions.map((c) => <option key={c.id} value={c.id}>{c.accountCode} — {c.accountTitle}</option>)}
+            </select>
+          </div>
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setShowAddAccount(false)} className="rounded border border-[#C9CFD7] px-3 py-1.5 font-semibold text-[#596375]">Cancel</button>
+            <button type="button" disabled={createAccountMutation.isPending || !newAcctCode.trim() || !newAcctName.trim() || !newAcctGlId} onClick={() => createAccountMutation.mutate()} className="rounded bg-[#1E3A5F] px-4 py-1.5 font-semibold text-white disabled:opacity-50">Create Account</button>
+          </div>
+        </div>
+      </ModalDialog>
+
+      <ModalDialog open={Boolean(rejectDisbTarget)} title="Reject Disbursement Request" subtitle={rejectDisbTarget ? `${rejectDisbTarget.payeeName} — ${formatPhp(rejectDisbTarget.amount)}` : undefined} onClose={() => setRejectDisbTarget(null)}>
+        <div className="space-y-3 text-xs">
+          <div><label className="block font-semibold">Rejection Reason *</label><input className="mt-1 w-full rounded border border-[#C9CFD7] px-2.5 py-1.5" value={rejectDisbReason} onChange={(e) => setRejectDisbReason(e.target.value)} placeholder="State reason for rejecting this disbursement..." /></div>
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setRejectDisbTarget(null)} className="rounded border border-[#C9CFD7] px-3 py-1.5 font-semibold text-[#596375]">Cancel</button>
+            <button type="button" disabled={rejectDisbRequestMutation.isPending || !rejectDisbReason.trim()} onClick={() => rejectDisbRequestMutation.mutate()} className="rounded bg-rose-700 px-4 py-1.5 font-semibold text-white disabled:opacity-50">Confirm Reject</button>
+          </div>
+        </div>
+      </ModalDialog>
 
       <ModalDialog open={Boolean(reverseTxTarget)} title={reverseTxTarget ? `Reverse Treasury Transaction — ${reverseTxTarget.referenceNo}` : 'Reverse Transaction'} subtitle="Reverses standalone Treasury receipt/disbursement/transfer atomically with GL and permanently voids physical serial." onClose={() => setReverseTxTarget(null)}>
         <div className="space-y-3 text-xs">
