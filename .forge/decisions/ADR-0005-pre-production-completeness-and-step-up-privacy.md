@@ -22,7 +22,7 @@ Following acceptance of `v1 Core` (`main@c276b6d9`) and `v1 UX Overhaul` (`main@
    - First-time admin bootstrap displays a concise 3-step overview; Setup Mode hides Backups on `/` and renders strictly one active step at a time across all 6 inline steps (`Office Profile -> Modules -> Policy Baseline -> COA & Bank -> Staff & Roles -> 6A/6B/6C/6D Pilot & Cut-Off Lock`) with paired Download/Upload CSV cards and a concise Setup Guide on every step.
 3. **Password-Confirmed RA 10173 PII Reveal for All Active Staff Roles:**
    - Common member view (`GET /api/v1/members/{id}`) keeps full names readable while always masking all 8 sensitive demographic/agricultural fields (`Birthdate`, `Contact`, `Email`, `Street Address`, `NCFRS #`, `Farm Location`, `Emergency Contact`, `Spouse/Next of Kin`) with zero query-string bypass.
-   - Every active authenticated staff role (including `Cashier` and `Sales Clerk`) may uncover masked fields via `POST /api/v1/members/{id}/reveal-pii` by confirming their own login password (verified via Argon2id through `IPlatformTenancyService.VerifyCurrentUserPasswordAsync`) plus a documented reason (`min 4 chars`), recorded immutably in `audit.pii_access_logs`.
+   - Every active authenticated staff role (including `Cashier` and `Sales Clerk`) may uncover masked fields via `POST /api/v1/members/{id}/reveal-pii` by confirming their own login password (verified via constant-time PBKDF2-SHA512 through `IPlatformTenancyService.VerifyCurrentUserPasswordAsync`) plus a documented reason (`min 4 chars`), recorded immutably in `audit.pii_access_logs`.
 
 ## Consequences
 

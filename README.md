@@ -32,7 +32,7 @@
   <img src="https://img.shields.io/badge/Verified_Tests-49%2F49_PG16_%2B_Arch_%2B_Unit-047857?style=flat-square" alt="49/49 Tests" />
   <img src="https://img.shields.io/badge/CDA_MC_2022--24-5--Digit_COA_%2B_CAPR-B45309?style=flat-square" alt="CDA MC 2022-24" />
   <img src="https://img.shields.io/badge/Compliance-RA_9520_%7C_RA_10173_%7C_RA_3765-B45309?style=flat-square" alt="RA 9520 RA 10173 RA 3765" />
-  <img src="https://img.shields.io/badge/Auth-Argon2id_%2B_Offline_TOTP_MFA-7C2D12?style=flat-square" alt="Argon2id + Offline TOTP MFA" />
+  <img src="https://img.shields.io/badge/Auth-PBKDF2--SHA512_%2B_Offline_TOTP_MFA-7C2D12?style=flat-square" alt="PBKDF2-SHA512 + Offline TOTP MFA" />
   <img src="https://img.shields.io/badge/Backups-AES--256--GCM_%2B_Restore_Drill-7C2D12?style=flat-square" alt="AES-256-GCM Backups" />
   <img src="https://img.shields.io/badge/Governance-KIRION_Forge_NEST--2-111827?style=flat-square" alt="KIRION Forge NEST-2" />
 </p>
