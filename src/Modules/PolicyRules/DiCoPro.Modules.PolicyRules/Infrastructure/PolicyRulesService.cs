@@ -57,7 +57,16 @@ public sealed class PolicyRulesService(
                 RestructureMonthlyInterestRate: 0.02m,
                 RestructureTermMonths: 3,
                 MaxRestructures: 2,
-                PaymentAllocationOrder: ["Penalty", "Interest", "Principal", "Other"]);
+                PaymentAllocationOrder: ["Penalty", "Interest", "Principal", "Other"],
+                GracePeriodDays: 0,
+                MaturityPenaltyBase: MaturityPenaltyBases.PerOverdueInstallment,
+                MaturityPenaltyFrequency: MaturityPenaltyFrequencies.Monthly,
+                EarlyPayoffMode: EarlyPayoffModes.FullScheduledInterest,
+                MaxConcurrentActiveLoans: 1,
+                MaxLoanToCbuMultiple: 0m,
+                UnderwritingGateMode: UnderwritingGateModes.Warn,
+                SavingsRetentionHoldMode: SavingsRetentionHoldModes.WithdrawableAnytime,
+                AllowedRestructureArrearsModes: [RestructureArrearsModes.DualWaiver, RestructureArrearsModes.Capitalize]);
 
             var diminishingLoan = new LoanProductPolicyPayload(
                 ProductCode: "DIMINISHING_LOAN",
@@ -73,7 +82,16 @@ public sealed class PolicyRulesService(
                 RestructureMonthlyInterestRate: 0.015m,
                 RestructureTermMonths: 6,
                 MaxRestructures: 2,
-                PaymentAllocationOrder: ["Penalty", "Interest", "Principal", "Other"]);
+                PaymentAllocationOrder: ["Penalty", "Interest", "Principal", "Other"],
+                GracePeriodDays: 0,
+                MaturityPenaltyBase: MaturityPenaltyBases.PerOverdueInstallment,
+                MaturityPenaltyFrequency: MaturityPenaltyFrequencies.Monthly,
+                EarlyPayoffMode: EarlyPayoffModes.ProratedUnearnedRebate,
+                MaxConcurrentActiveLoans: 1,
+                MaxLoanToCbuMultiple: 0m,
+                UnderwritingGateMode: UnderwritingGateModes.Warn,
+                SavingsRetentionHoldMode: SavingsRetentionHoldModes.WithdrawableAnytime,
+                AllowedRestructureArrearsModes: [RestructureArrearsModes.DualWaiver, RestructureArrearsModes.Capitalize]);
 
             var toggles = new OperatingTogglesPayload(
                 StageOperationalJournalsAsDraft: false,
@@ -299,6 +317,80 @@ public sealed class PolicyRulesService(
             await unitOfWork.RollbackAsync(cancellationToken);
             throw;
         }
+    }
+
+    public async Task<PolicyVersionDto> RejectPolicyVersionAsync(Guid policyVersionId, string? reason, CancellationToken cancellationToken)
+    {
+        var actor = actorContext.RequireRole(CooperativeRoles.Bookkeeper, CooperativeRoles.AuditOversight, CooperativeRoles.BranchHead, CooperativeRoles.SystemAdmin);
+        await unitOfWork.BeginTransactionAsync(cancellationToken);
+        try
+        {
+            var target = await GetByIdForUpdateAsync(policyVersionId, cancellationToken);
+            if (target.Status is not ("PENDING_APPROVAL" or "DRAFT"))
+            {
+                throw new DomainRuleException("INVALID_POLICY_STATUS", $"Policy version is in status '{target.Status}' and cannot be rejected/cancelled.");
+            }
+
+            await using (var cmd = unitOfWork.Connection.CreateCommand())
+            {
+                cmd.Transaction = unitOfWork.CurrentTransaction;
+                cmd.CommandText = "UPDATE policy.policy_versions SET status = 'REJECTED', approved_by_user_id = @uid WHERE id = @id;";
+                cmd.Parameters.AddWithValue("uid", actor.UserId);
+                cmd.Parameters.AddWithValue("id", target.Id);
+                await cmd.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            var updated = target with { Status = "REJECTED", ApprovedByUserId = actor.UserId };
+            await auditService.WriteAuditEventAsync(new WriteAuditEventCommand(
+                "PolicyRules",
+                "RejectPolicyVersion",
+                "PolicyVersion",
+                target.Id.ToString(),
+                $"Rejected/cancelled {target.PolicyDomain}/{target.PolicyKey} v{target.VersionNo}. Reason: {(string.IsNullOrWhiteSpace(reason) ? "Cancelled by officer" : reason.Trim())}.",
+                BoardResolutionRef: target.BoardResolutionRef,
+                BeforeState: target,
+                AfterState: updated), cancellationToken);
+
+            await unitOfWork.CommitAsync(cancellationToken);
+            return updated;
+        }
+        catch
+        {
+            await unitOfWork.RollbackAsync(cancellationToken);
+            throw;
+        }
+    }
+
+    public async Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> GetControlledListsAsync(CancellationToken cancellationToken)
+    {
+        actorContext.RequireAuthenticated();
+        var version = await TryGetActivePolicyAsync(PolicyDomains.ControlledList, "DEFAULT", clock.BusinessDate, cancellationToken);
+        if (version is not null)
+        {
+            var parsed = JsonSerializer.Deserialize<Dictionary<string, List<string>>>(version.PayloadJson, JsonOptions);
+            if (parsed is not null)
+            {
+                return parsed.ToDictionary(kv => kv.Key, kv => (IReadOnlyList<string>)kv.Value, StringComparer.OrdinalIgnoreCase);
+            }
+        }
+
+        return new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["membershipTypes"] = ["Regular", "Associate"],
+            ["membershipStatuses"] = ["Active", "Inactive", "Withdrawn", "Deceased", "Suspended"],
+            ["productsAndServices"] = ["Coco Peat", "Coco Coir", "Bukid Rice", "Trucking Services", "Lending Services", "Other"],
+            ["trainingCategories"] = ["Cooperative Governance", "Financial Literacy", "Agriculture", "Coconut Processing", "Entrepreneurship", "Other"],
+            ["paymentMethods"] = ["Cash", "Bank Transfer", "E-wallet", "Payroll Deduction", "Check", "Other"]
+        };
+    }
+
+    public async Task<int> CountPendingPoliciesAsync(CancellationToken cancellationToken)
+    {
+        await unitOfWork.OpenAsync(cancellationToken);
+        await using var cmd = unitOfWork.Connection.CreateCommand();
+        cmd.Transaction = unitOfWork.CurrentTransaction;
+        cmd.CommandText = "SELECT COUNT(*) FROM policy.policy_versions WHERE status = 'PENDING_APPROVAL';";
+        return Convert.ToInt32(await cmd.ExecuteScalarAsync(cancellationToken));
     }
 
     public async Task<(PolicyVersionDto Version, PolicyDryRunPreviewDto DryRun)> RollbackToVersionAsync(

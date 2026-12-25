@@ -116,6 +116,18 @@ public sealed class PlatformTenancyModuleInstaller : IModuleInstaller
             var created = await svc.CreateStaffUserAsync(req.Username, req.FullName, req.Password, req.Role, ct);
             return Results.Created($"/api/v1/platform/users/{created.Id}", created);
         });
+
+        platform.MapPut("/users/{id:guid}", async (Guid id, UpdateStaffUserRequest req, PlatformTenancyService svc, CancellationToken ct) =>
+            Results.Ok(await svc.UpdateStaffUserAsync(id, req.FullName, req.Role, req.IsActive, ct)));
+
+        platform.MapPost("/users/{id:guid}/unlock", async (Guid id, PlatformTenancyService svc, CancellationToken ct) =>
+            Results.Ok(await svc.UnlockStaffUserAsync(id, ct)));
+
+        platform.MapPost("/users/{id:guid}/reset-password", async (Guid id, ResetStaffPasswordRequest req, PlatformTenancyService svc, CancellationToken ct) =>
+            Results.Ok(await svc.ResetStaffPasswordAsync(id, req.TemporaryPassword, ct)));
+
+        platform.MapPost("/users/{id:guid}/reset-mfa", async (Guid id, ResetStaffMfaRequest req, PlatformTenancyService svc, CancellationToken ct) =>
+            Results.Ok(await svc.AdminResetStaffMfaAsync(id, req.Reason, ct)));
     }
 
     public async Task EnsureSchemaAsync(NpgsqlConnection migrationConnection, string appRoleName, CancellationToken cancellationToken)
@@ -220,6 +232,9 @@ public sealed class PlatformTenancyModuleInstaller : IModuleInstaller
     public sealed record VerifyTotpRequest(string TotpCode);
     public sealed record DisableTotpRequest(string CurrentPassword, string? TotpCode = null, string? RecoveryCode = null);
     public sealed record CreateStaffUserRequest(string Username, string FullName, string Password, string Role);
+    public sealed record UpdateStaffUserRequest(string FullName, string Role, bool IsActive);
+    public sealed record ResetStaffPasswordRequest(string TemporaryPassword);
+    public sealed record ResetStaffMfaRequest(string Reason);
     public sealed record SaveOfficeProfileRequest(
         string CooperativeName,
         string BranchName,

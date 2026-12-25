@@ -44,7 +44,36 @@ public sealed record WithdrawalRequestDto(
     Guid? ApprovedByUserId,
     Guid? JournalEntryId,
     DateTimeOffset CreatedAtUtc,
+    DateTimeOffset? DecidedAtUtc,
+    string? BoardResolutionRef = null);
+
+public sealed record MemberCapitalBalanceRowDto(
+    Guid MemberId,
+    string MemberCode,
+    string FullName,
+    string MembershipStatus,
+    decimal CbuBalance,
+    decimal SavingsBalance,
+    decimal TotalBalance);
+
+public sealed record CapitalReversalRequestDto(
+    Guid Id,
+    Guid EntryId,
+    Guid MemberId,
+    string AccountType,
+    DateOnly BusinessDate,
+    string Reason,
+    string Status,
+    Guid PreparedByUserId,
+    Guid? ApprovedByUserId,
+    Guid? ReversalJournalEntryId,
+    DateTimeOffset CreatedAtUtc,
     DateTimeOffset? DecidedAtUtc);
+
+public sealed record CapitalDashboardStatsDto(
+    decimal TotalCbuBalance,
+    decimal TotalSavingsBalance,
+    int PendingWithdrawalCount);
 
 public interface ICapitalDepositsService
 {
@@ -66,9 +95,36 @@ public interface ICapitalDepositsService
         decimal amount,
         string? cvRef,
         string reason,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        string? boardResolutionRef = null);
 
     Task<WithdrawalRequestDto> ApproveWithdrawalAsync(Guid withdrawalRequestId, CancellationToken cancellationToken);
+    Task<WithdrawalRequestDto> RejectWithdrawalAsync(Guid withdrawalRequestId, string reason, CancellationToken cancellationToken);
+
+    Task<CapitalLedgerEntryDto> RecordAdjustmentAsync(
+        Guid memberId,
+        string accountType,
+        DateOnly businessDate,
+        string direction,
+        decimal amount,
+        Guid counterAccountId,
+        string boardResolutionRef,
+        string reason,
+        CancellationToken cancellationToken);
+
+    Task<CapitalLedgerEntryDto> DebitForDebtOffsetInActiveTxAsync(
+        Guid memberId,
+        string accountType,
+        DateOnly businessDate,
+        decimal amount,
+        string sourceEventId,
+        Guid journalEntryId,
+        string referenceNo,
+        CancellationToken cancellationToken);
+
+    Task<CapitalReversalRequestDto> RequestDepositReversalAsync(Guid entryId, DateOnly businessDate, string reason, CancellationToken cancellationToken);
+    Task<CapitalReversalRequestDto> ApproveDepositReversalAsync(Guid entryId, CancellationToken cancellationToken);
+    Task<IReadOnlyList<CapitalReversalRequestDto>> ListDepositReversalsAsync(string? status, CancellationToken cancellationToken);
 
     Task<CapitalLedgerEntryDto> CreditLoanRetentionInActiveTxAsync(
         Guid memberId,
@@ -91,6 +147,8 @@ public interface ICapitalDepositsService
 
     Task<IReadOnlyList<CapitalAccountDto>> GetMemberAccountsAsync(Guid memberId, CancellationToken cancellationToken);
     Task<IReadOnlyList<CapitalLedgerEntryDto>> GetMemberLedgerAsync(Guid memberId, int limit, CancellationToken cancellationToken);
+    Task<IReadOnlyList<MemberCapitalBalanceRowDto>> ListAllMemberBalancesAsync(CancellationToken cancellationToken);
     Task<IReadOnlyList<WithdrawalRequestDto>> ListWithdrawalRequestsAsync(string? status, CancellationToken cancellationToken);
     Task<decimal> GetMemberBalanceAsync(Guid memberId, string accountType, CancellationToken cancellationToken);
+    Task<CapitalDashboardStatsDto> GetDashboardStatsAsync(CancellationToken cancellationToken);
 }

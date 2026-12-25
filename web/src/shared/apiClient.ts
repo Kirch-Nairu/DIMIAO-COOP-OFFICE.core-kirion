@@ -49,6 +49,38 @@ export async function apiRequest<T>(
   return (await response.json()) as T;
 }
 
+export interface PagedResponse<T> {
+  items: T[];
+  totalCount: number;
+  page: number;
+  pageSize: number;
+}
+
+export async function apiRequestPaged<T>(path: string, options?: RequestInit): Promise<PagedResponse<T>> {
+  const headers = new Headers(options?.headers);
+  const response = await fetch(path, {
+    ...options,
+    headers,
+    credentials: 'include',
+  });
+
+  if (!response.ok) {
+    let payload: ApiErrorPayload = { error: 'REQUEST_FAILED', message: `HTTP ${response.status}` };
+    try {
+      payload = (await response.json()) as ApiErrorPayload;
+    } catch {
+      // keep fallback payload
+    }
+    throw new ApiClientError(response.status, payload.error, payload.message);
+  }
+
+  const items = (await response.json()) as T[];
+  const totalCount = Number(response.headers.get('X-Total-Count') ?? items.length);
+  const page = Number(response.headers.get('X-Page') ?? 1);
+  const pageSize = Number(response.headers.get('X-Page-Size') ?? (items.length || 25));
+  return { items, totalCount, page, pageSize };
+}
+
 export function formatPhp(amount: number): string {
   return new Intl.NumberFormat('en-PH', {
     style: 'currency',
@@ -95,15 +127,70 @@ export function getManilaBusinessDate(): string {
   }).format(new Date());
 }
 
+function extractDownloadFilename(response: Response, fallbackFilename: string): string {
+  const disposition = response.headers.get('Content-Disposition') ?? '';
+  const utf8Match = /filename\*=UTF-8''([^;]+)/i.exec(disposition);
+  if (utf8Match?.[1]) {
+    try {
+      return decodeURIComponent(utf8Match[1].trim().replace(/^["']|["']$/g, ''));
+    } catch {
+      return utf8Match[1].trim().replace(/^["']|["']$/g, '');
+    }
+  }
+  const plainMatch = /filename="?([^";]+)"?/i.exec(disposition);
+  if (plainMatch?.[1]) {
+    return plainMatch[1].trim();
+  }
+  return fallbackFilename;
+}
+
+function triggerBlobDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.rel = 'noopener noreferrer';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+/**
+ * Fetches a DB-bound PDF via GET (e.g. Member SOA, Loan Disclosure, Trial Balance) using HttpOnly cookies
+ * and triggers a clean in-place file download without opening a blank white popup tab.
+ */
+export async function downloadPdfBlob(path: string, fallbackFilename: string): Promise<string> {
+  const response = await fetch(path, {
+    method: 'GET',
+    credentials: 'include',
+  });
+
+  if (!response.ok) {
+    let payload: ApiErrorPayload = { error: 'PDF_GENERATION_FAILED', message: `HTTP ${response.status}` };
+    try {
+      payload = (await response.json()) as ApiErrorPayload;
+    } catch {
+      // keep fallback
+    }
+    throw new ApiClientError(response.status, payload.error, payload.message);
+  }
+
+  const blob = await response.blob();
+  const filename = extractDownloadFilename(response, fallbackFilename);
+  triggerBlobDownload(blob, filename);
+  return filename;
+}
+
 /**
  * Fetches a DB-bound PDF via POST (e.g. Payment Slip or Cash Voucher) using HttpOnly cookies
- * and opens the rendered PDF blob cleanly in a new browser tab.
+ * and triggers a clean in-place file download without opening a blank white popup tab.
  */
 export async function openPostPdfBlob(
   path: string,
   body: unknown,
   fallbackFilename: string,
-): Promise<void> {
+): Promise<string> {
   const response = await fetch(path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -122,15 +209,7 @@ export async function openPostPdfBlob(
   }
 
   const blob = await response.blob();
-  const url = URL.createObjectURL(blob);
-  const win = window.open(url, '_blank', 'noopener,noreferrer');
-  if (!win) {
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = fallbackFilename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-  }
-  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  const filename = extractDownloadFilename(response, fallbackFilename);
+  triggerBlobDownload(blob, filename);
+  return filename;
 }

@@ -63,8 +63,12 @@ public static class MemberPrivacyAndMigsDomain
     public static string? MaskPersonName(string? raw)
     {
         if (string.IsNullOrWhiteSpace(raw)) return null;
-        var words = raw.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        return string.Join(' ', words.Select(w => w.Length <= 1 ? "*" : $"{w[0]}***"));
+        var clean = raw.Trim();
+        var parenIdx = clean.IndexOf('(');
+        var namePart = parenIdx > 0 ? clean[..parenIdx].Trim() : clean;
+        var words = namePart.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var maskedName = string.Join(' ', words.Select(w => w.Length <= 1 ? "*" : $"{w[0]}***"));
+        return parenIdx > 0 ? $"{maskedName} (****)" : maskedName;
     }
 
     public static string? MaskFarmLocation(string? raw) =>
@@ -77,13 +81,22 @@ public static class MemberPrivacyAndMigsDomain
         int seminarsAttendedCurrentYear,
         decimal paidUpCbuBalance,
         int maxPastDueDays,
-        MigsPolicyPayload policy)
+        MigsPolicyPayload policy,
+        string? membershipType = null,
+        bool attendedGeneralAssemblyCurrentYear = false)
     {
         var findings = new List<string>();
 
         if (policy.RequireActiveMembership && !string.Equals(membershipStatus, MembershipStatuses.Active, StringComparison.OrdinalIgnoreCase))
         {
             findings.Add($"Membership status is '{membershipStatus}' (ACTIVE required).");
+        }
+
+        if (policy.RegularMembersOnly &&
+            !string.IsNullOrWhiteSpace(membershipType) &&
+            !string.Equals(membershipType, MembershipTypes.Regular, StringComparison.OrdinalIgnoreCase))
+        {
+            findings.Add($"Membership type is '{membershipType}' (REGULAR membership required for MIGS).");
         }
 
         if (paidUpCbuBalance < policy.MinimumPaidUpCbu)
@@ -99,6 +112,11 @@ public static class MemberPrivacyAndMigsDomain
         if (seminarsAttendedCurrentYear < policy.MinimumSeminarsPerYear)
         {
             findings.Add($"Seminars attended this year ({seminarsAttendedCurrentYear}) is below required minimum ({policy.MinimumSeminarsPerYear}).");
+        }
+
+        if (policy.RequireGeneralAssemblyAttendance && !attendedGeneralAssemblyCurrentYear)
+        {
+            findings.Add("General Assembly attendance is required this year (no GA activity recorded).");
         }
 
         var good = findings.Count == 0;

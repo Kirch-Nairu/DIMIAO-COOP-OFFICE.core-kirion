@@ -64,7 +64,7 @@ public sealed class MembershipAndPrivacyIntegrationTests(DisposablePostgresFixtu
         Assert.DoesNotContain("09171234567", created.MaskedContactNumber);
         Assert.DoesNotContain("RSBSA-07-998877", created.MaskedNcfrsNumber);
 
-        // 2. Duplicate member code rejected (409 Conflict)
+        // 2. Duplicate member code rejected (409 Conflict); auto-generated code skips past imported/explicit codes cleanly
         var dup = await bhClient.PostAsJsonAsync("/api/v1/members", new
         {
             memberCode = "DCP-0001",
@@ -76,21 +76,63 @@ public sealed class MembershipAndPrivacyIntegrationTests(DisposablePostgresFixtu
         });
         Assert.Equal(HttpStatusCode.Conflict, dup.StatusCode);
 
-        // 3. Default GET masks PII; Cashier denied unmasked PII (403); missing reason denied (422)
+        var autoNextResp = await bhClient.PostAsJsonAsync("/api/v1/members", new
+        {
+            firstName = "AutoSeq",
+            lastName = "Member",
+            membershipType = MembershipTypes.Regular,
+            membershipStatus = MembershipStatuses.Active,
+            dateJoined = "2025-01-02"
+        });
+        Assert.Equal(HttpStatusCode.Created, autoNextResp.StatusCode);
+        var autoNext = await autoNextResp.Content.ReadFromJsonAsync<MemberSummaryDto>();
+        Assert.NotNull(autoNext);
+        Assert.Equal("DCP-0002", autoNext.MemberCode);
+
+        // 3. Common view GET ALWAYS masks PII (even if query params are passed); POST /reveal-pii requires password + reason
         var maskedProfile = await cashierClient.GetFromJsonAsync<MemberProfileDto>($"/api/v1/members/{created.Id}");
         Assert.NotNull(maskedProfile);
         Assert.False(maskedProfile.PiiUnmasked);
+        Assert.Contains("Dela Cruz", maskedProfile.FullName);
         Assert.DoesNotContain("09171234567", maskedProfile.ContactNumber);
 
-        var cashierUnmask = await cashierClient.GetAsync($"/api/v1/members/{created.Id}?unmaskPii=true&reason=Trying+to+peek");
-        Assert.Equal(HttpStatusCode.Forbidden, cashierUnmask.StatusCode);
+        var queryBypassAttempt = await bhClient.GetFromJsonAsync<MemberProfileDto>($"/api/v1/members/{created.Id}?unmaskPii=true&reason=Bypass");
+        Assert.NotNull(queryBypassAttempt);
+        Assert.False(queryBypassAttempt.PiiUnmasked);
 
-        var noReason = await bhClient.GetAsync($"/api/v1/members/{created.Id}?unmaskPii=true");
+        var wrongPassword = await cashierClient.PostAsJsonAsync($"/api/v1/members/{created.Id}/reveal-pii", new
+        {
+            reason = "Counter verification",
+            password = "WrongPassword999!"
+        });
+        Assert.Equal(HttpStatusCode.Unauthorized, wrongPassword.StatusCode);
+
+        var noReason = await bhClient.PostAsJsonAsync($"/api/v1/members/{created.Id}/reveal-pii", new
+        {
+            reason = "",
+            password = "StrongPassword123!"
+        });
         Assert.Equal(HttpStatusCode.UnprocessableEntity, noReason.StatusCode);
 
-        // 4. Branch Head reveals PII with valid reason -> succeeds and writes audit.pii_access_logs
-        var unmasked = await bhClient.GetFromJsonAsync<MemberProfileDto>(
-            $"/api/v1/members/{created.Id}?unmaskPii=true&reason=Loan+underwriting+verification");
+        // 4. Both Cashier and Branch Head can reveal PII with their own password + valid reason -> writes audit.pii_access_logs
+        var cashierRevealResp = await cashierClient.PostAsJsonAsync($"/api/v1/members/{created.Id}/reveal-pii", new
+        {
+            reason = "Counter identity check",
+            password = "CashierPassword123!Rot1!"
+        });
+        Assert.Equal(HttpStatusCode.OK, cashierRevealResp.StatusCode);
+        var cashierUnmasked = await cashierRevealResp.Content.ReadFromJsonAsync<MemberProfileDto>();
+        Assert.NotNull(cashierUnmasked);
+        Assert.True(cashierUnmasked.PiiUnmasked);
+        Assert.Equal("09171234567", cashierUnmasked.ContactNumber);
+
+        var bhRevealResp = await bhClient.PostAsJsonAsync($"/api/v1/members/{created.Id}/reveal-pii", new
+        {
+            reason = "Loan underwriting verification",
+            password = "StrongPassword123!"
+        });
+        Assert.Equal(HttpStatusCode.OK, bhRevealResp.StatusCode);
+        var unmasked = await bhRevealResp.Content.ReadFromJsonAsync<MemberProfileDto>();
         Assert.NotNull(unmasked);
         Assert.True(unmasked.PiiUnmasked);
         Assert.Equal("09171234567", unmasked.ContactNumber);
@@ -98,13 +140,15 @@ public sealed class MembershipAndPrivacyIntegrationTests(DisposablePostgresFixtu
 
         var piiLogs = await bhClient.GetFromJsonAsync<List<PiiAccessLogRecord>>("/api/v1/audit/pii-access?limit=10");
         Assert.NotNull(piiLogs);
-        Assert.Contains(piiLogs, l => l.MemberId == created.Id && l.AccessScope == "MEMBER_PROFILE_UNMASKED");
+        Assert.Contains(piiLogs, l => l.MemberId == created.Id && l.AccessScope == "MEMBER_PROFILE_UNMASKED" && l.Reason.Contains("Counter identity check"));
+        Assert.Contains(piiLogs, l => l.MemberId == created.Id && l.AccessScope == "MEMBER_PROFILE_UNMASKED" && l.Reason.Contains("Loan underwriting"));
 
-        // 5. Configurable MIGS evaluation: fails without seminar/CBU, passes after recording seminar + adequate CBU
-        var migsBefore = await bhClient.GetFromJsonAsync<MigsAdvisoryDto>($"/api/v1/members/{created.Id}/migs?paidUpCbu=200&maxPastDueDays=0");
+        // 5. Server-authoritative MIGS evaluation: ignores caller-supplied query params (no spoofing), fails without real CBU/seminar
+        var migsBefore = await bhClient.GetFromJsonAsync<MigsAdvisoryDto>($"/api/v1/members/{created.Id}/migs?paidUpCbu=99999&maxPastDueDays=0");
         Assert.NotNull(migsBefore);
         Assert.False(migsBefore.IsGoodStanding);
-        Assert.Equal(2, migsBefore.Findings.Count); // CBU below 500 + 0 seminars
+        Assert.Equal(0m, migsBefore.EvaluatedCbuBalance);
+        Assert.Equal(2, migsBefore.Findings.Count); // Real CBU (0) below 1200 + 0 seminars
 
         var semResp = await bhClient.PostAsJsonAsync($"/api/v1/members/{created.Id}/seminars", new
         {
@@ -115,9 +159,12 @@ public sealed class MembershipAndPrivacyIntegrationTests(DisposablePostgresFixtu
         });
         Assert.Equal(HttpStatusCode.Created, semResp.StatusCode);
 
-        var migsAfter = await bhClient.GetFromJsonAsync<MigsAdvisoryDto>($"/api/v1/members/{created.Id}/migs?paidUpCbu=1500&maxPastDueDays=0");
-        Assert.NotNull(migsAfter);
-        Assert.True(migsAfter.IsGoodStanding);
-        Assert.Equal("MIGS_GOOD_STANDING", migsAfter.StatusLabel);
+        // After seminar, still fails CBU requirement because server checks real ledger balance (0.00), not spoofed query param
+        var migsAfterSeminar = await bhClient.GetFromJsonAsync<MigsAdvisoryDto>($"/api/v1/members/{created.Id}/migs?paidUpCbu=1500&maxPastDueDays=0");
+        Assert.NotNull(migsAfterSeminar);
+        Assert.Equal(1, migsAfterSeminar.SeminarsAttendedCurrentYear);
+        Assert.Equal(0m, migsAfterSeminar.EvaluatedCbuBalance);
+        Assert.False(migsAfterSeminar.IsGoodStanding);
+        Assert.Single(migsAfterSeminar.Findings);
     }
 }

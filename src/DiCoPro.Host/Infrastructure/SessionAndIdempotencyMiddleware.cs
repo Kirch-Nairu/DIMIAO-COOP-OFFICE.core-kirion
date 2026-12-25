@@ -243,6 +243,6 @@ public sealed partial class SessionAndIdempotencyMiddleware(RequestDelegate next
         contentType.Contains("json", StringComparison.OrdinalIgnoreCase)
         || contentType.StartsWith("text/", StringComparison.OrdinalIgnoreCase);
 
-    [GeneratedRegex(@"^/api/v1/(treasury/(receipts|disbursements|transfers)|capital/(deposits|withdrawals(/[0-9a-fA-F-]+/approve)?)|loans(/([0-9a-fA-F-]+/(approve|release|payments|restructure)|servicing/penalties/[0-9a-fA-F-]+/decide))?|commercial/invoices(/[0-9a-fA-F-]+/settle)?|accounting/journals/(manual|[0-9a-fA-F-]+/(post|reverse)))$", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^/api/v1/(treasury/(receipts|disbursements|disbursement-requests(/[0-9a-fA-F-]+/approve)?|transfers|transactions/[0-9a-fA-F-]+/(reverse-request|approve))|capital/(deposits|adjustments|debt-offset|withdrawals(/[0-9a-fA-F-]+/approve)?|entries/[0-9a-fA-F-]+/(reverse-request|approve))|loans(/([0-9a-fA-F-]+/(approve|release|payments(/[0-9a-fA-F-]+/(reverse-request|approve))?|restructure|write-off|early-payoff)|servicing/penalties/[0-9a-fA-F-]+/decide))?|commercial/invoices(/[0-9a-fA-F-]+/(settle|void-request|approve))?|accounting/(journals/(manual|[0-9a-fA-F-]+/(post|reverse))|periods/(close-request|[0-9a-fA-F-]+/approve)))$", RegexOptions.IgnoreCase)]
     private static partial Regex FinancialMutationRegex();
 }

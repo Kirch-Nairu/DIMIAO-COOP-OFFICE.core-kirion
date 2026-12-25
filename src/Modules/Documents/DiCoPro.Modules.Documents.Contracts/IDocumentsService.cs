@@ -14,7 +14,10 @@ public sealed record PhysicalSerialDto(
     string SerialNo,
     string SourceModule,
     string SourceEntityId,
-    DateTimeOffset RegisteredAtUtc);
+    DateTimeOffset RegisteredAtUtc,
+    string Status = "ACTIVE",
+    DateTimeOffset? VoidedAtUtc = null,
+    string? VoidedReason = null);
 
 public sealed record RenderedPdfDocument(
     string DocumentNo,
@@ -46,6 +49,12 @@ public interface IPhysicalSerialRegistryService
         string serialNo,
         string sourceModule,
         string sourceEntityId,
+        CancellationToken cancellationToken);
+
+    Task<int> VoidSerialBySourceInActiveTxAsync(
+        string sourceModule,
+        string sourceEntityId,
+        string reason,
         CancellationToken cancellationToken);
 
     Task<IReadOnlyList<PhysicalSerialDto>> ListSerialsAsync(string? serialType, CancellationToken cancellationToken);
